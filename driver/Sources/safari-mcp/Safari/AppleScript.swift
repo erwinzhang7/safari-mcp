@@ -27,7 +27,14 @@ enum AppleScript {
             let code = errorInfo[NSAppleScript.errorNumber] as? Int
             throw Failure(message: friendlyMessage(message: message, code: code), code: code)
         }
-        return descriptor.stringValue ?? ""
+        if let s = descriptor.stringValue { return s }
+        // Non-string results (e.g. an AppleScript list) coerce to "" via stringValue;
+        // try a text coercion before giving up so data isn't silently lost.
+        let typeUnicodeText: DescType = 0x7574_7874  // 'utxt'
+        if let coerced = descriptor.coerce(toDescriptorType: typeUnicodeText)?.stringValue {
+            return coerced
+        }
+        return ""
     }
 
     /// Turn the most common, opaque AppleScript/TCC errors into actionable guidance.

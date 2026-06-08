@@ -14,28 +14,56 @@
     s.remove();
   } catch (e) {}
 
-  // 2) relay to the background over a reconnecting Port.
+  // 2) relay to the background over a reconnecting Port, with a throttle (so a dead
+  //    background doesn't hot-loop reconnects) and a small buffer (so events aren't
+  //    dropped between disconnect and the next successful connect).
   var port = null;
+  var connecting = false;
+  var lastAttempt = 0;
+  var buffer = [];
+  var MAX_BUFFER = 200;
+
   function connect() {
+    if (connecting || port) return;
+    var nowt = Date.now();
+    if (nowt - lastAttempt < 500) return; // throttle reconnect storms
+    connecting = true;
+    lastAttempt = nowt;
     try {
       port = api.runtime.connect({ name: "smcp-telemetry" });
-      port.onDisconnect.addListener(function () { port = null; });
+      port.onDisconnect.addListener(function () {
+        void api.runtime.lastError; // read to clear "Unchecked runtime.lastError"
+        port = null;
+      });
+      flushBuffer();
     } catch (e) {
       port = null;
     }
+    connecting = false;
   }
+
+  function flushBuffer() {
+    while (port && buffer.length) {
+      var p = buffer.shift();
+      try { port.postMessage(p); } catch (e) { buffer.unshift(p); port = null; break; }
+    }
+  }
+
+  function relay(payload) {
+    if (port) {
+      try { port.postMessage(payload); return; } catch (e) { port = null; }
+    }
+    buffer.push(payload);
+    if (buffer.length > MAX_BUFFER) buffer.shift(); // drop oldest under backpressure
+    connect();
+  }
+
   connect();
 
   window.addEventListener("message", function (ev) {
     if (ev.source !== window) return;
     var d = ev.data;
     if (!d || d.__smcp !== true || !d.payload) return;
-    if (!port) connect();
-    try {
-      port && port.postMessage(d.payload);
-    } catch (e) {
-      connect();
-      try { port && port.postMessage(d.payload); } catch (_) {}
-    }
+    relay(d.payload);
   });
 })();

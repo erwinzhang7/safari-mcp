@@ -1,12 +1,16 @@
 import Foundation
 
-/// One Safari tab, identified by 1-based window/tab indices (Safari's AppleScript model).
+/// One Safari tab. `tabId` is an opaque address encoding window + tab (windowIndex*1000 +
+/// tabIndex) so a tab in a non-front window can still be targeted.
 struct TabInfo {
     let windowIndex: Int
     let tabIndex: Int
     let isActive: Bool
     let url: String
     let title: String
+
+    /// Stable-ish address passed to other tools' tabId.
+    var tabId: Int { windowIndex * 1000 + tabIndex }
 }
 
 /// Drives Safari through its AppleScript dictionary. `runJavaScript` is the workhorse:
@@ -30,9 +34,10 @@ final class SafariController {
     func listTabs() throws -> [TabInfo] {
         let raw = try AppleScript.run(Self.listTabsSource)
         var tabs: [TabInfo] = []
-        for line in raw.split(separator: "\n", omittingEmptySubsequences: true) {
-            let f = line.split(
-                separator: "\t", maxSplits: 4, omittingEmptySubsequences: false)
+        // Rows are RS-delimited (0x1e), fields US-delimited (0x1f) — control chars that
+        // can't appear in page titles/URLs, so titles with tabs/newlines parse correctly.
+        for row in raw.split(separator: "\u{1e}", omittingEmptySubsequences: true) {
+            let f = row.split(separator: "\u{1f}", maxSplits: 4, omittingEmptySubsequences: false)
             guard f.count >= 5 else { continue }
             tabs.append(
                 TabInfo(
@@ -46,17 +51,24 @@ final class SafariController {
         return tabs
     }
 
-    /// Navigate the target tab (default: front document) and optionally wait for load.
+    /// Navigate the target tab (default: front document) and optionally wait for the NEW
+    /// document to load. Uses a navigation stamp so we don't falsely report "complete" while
+    /// the OLD page is still up.
     @discardableResult
     func navigate(to url: String, tabId: Int? = nil, waitForLoad: Bool = true) throws -> String {
+        // Stamp the current document; the new document won't have this marker. Best-effort
+        // (silently a no-op if the JS gate is off — waitForNavigation then bails on code 8).
+        _ = try? runJavaScript("(function(){window.__smcpNav=1;return 1})()", tabId: tabId)
+
         let source = """
         tell application "Safari"
             set URL of \(targetClause(tabId)) to "\(AppleScript.escape(url))"
         end tell
         """
         _ = try AppleScript.run(source)
-        if waitForLoad { waitForReadyState(tabId: tabId, timeoutMs: 15000) }
-        return (try? runJavaScript("(function(){return location.href})()", tabId: tabId)) ?? url
+
+        if waitForLoad { waitForNavigation(to: url, tabId: tabId, timeoutMs: 15000) }
+        return (try? currentURL(tabId: tabId)) ?? url
     }
 
     /// Current URL of the target document.
@@ -66,31 +78,60 @@ final class SafariController {
 
     // MARK: - Internals
 
+    /// Resolve a tabId to an AppleScript element reference. tabId >= 1000 encodes
+    /// window*1000+tab; smaller values are treated as a tab index in the front window;
+    /// nil targets the front document.
     private func targetClause(_ tabId: Int?) -> String {
-        if let tabId { return "tab \(tabId) of front window" }
-        return "front document"
+        guard let tabId else { return "front document" }
+        if tabId >= 1000 {
+            let w = tabId / 1000
+            let t = tabId % 1000
+            return "tab \(t) of window \(w)"
+        }
+        return "tab \(tabId) of front window"
     }
 
-    /// Poll document.readyState until "complete" or timeout (best effort; ignores errors
-    /// such as the JS gate not yet being granted).
-    private func waitForReadyState(tabId: Int?, timeoutMs: Int) {
+    /// Poll until the NEW document has finished loading (no stamp + readyState complete),
+    /// or — for same-document navigations where the stamp survives — until readyState is
+    /// complete and the URL matches the target. Bails immediately if the JS gate is off.
+    private func waitForNavigation(to target: String, tabId: Int?, timeoutMs: Int) {
+        let probe =
+            "(function(){return JSON.stringify({nav: !!window.__smcpNav, ready: document.readyState, href: location.href})})()"
+        let wanted = Self.normalize(target)
         let deadline = Date().addingTimeInterval(Double(timeoutMs) / 1000.0)
         while Date() < deadline {
-            if let state = try? runJavaScript(
-                "(function(){return document.readyState})()", tabId: tabId),
-                state == "complete"
-            {
-                return
+            do {
+                let raw = try runJavaScript(probe, tabId: tabId)
+                if let v = try? JSONValue.decode(Data(raw.utf8)) {
+                    let nav = v["nav"]?.boolValue ?? false
+                    let ready = v["ready"]?.stringValue ?? ""
+                    let href = v["href"]?.stringValue ?? ""
+                    if ready == "complete" && (!nav || Self.normalize(href) == wanted) { return }
+                }
+            } catch let e as AppleScript.Failure where e.code == 8 {
+                return  // JS gate disabled — don't hang for the full timeout
+            } catch {
+                // Transient error while the document swaps out — keep polling.
             }
             usleep(200_000)  // 200ms
         }
     }
 
-    /// AppleScript that emits one tab-separated line per tab:
-    /// `windowIndex \t tabIndex \t isActive \t url \t title`. Non-browser windows and
-    /// tabs missing a URL/title are tolerated.
+    /// Normalize a URL for comparison: drop the fragment and a trailing slash.
+    private static func normalize(_ s: String) -> String {
+        var t = s
+        if let h = t.firstIndex(of: "#") { t = String(t[..<h]) }
+        if t.hasSuffix("/") { t.removeLast() }
+        return t
+    }
+
+    /// AppleScript that emits one record per tab, fields separated by US (0x1f) and rows by
+    /// RS (0x1e): `windowIndex ␟ tabIndex ␟ isActive ␟ url ␟ title ␞`. Non-browser windows
+    /// and tabs missing a URL/title are tolerated.
     private static let listTabsSource = """
         tell application "Safari"
+            set fieldSep to (character id 31)
+            set rowSep to (character id 30)
             set output to ""
             set windowIndex to 0
             repeat with w in windows
@@ -114,7 +155,7 @@ final class SafariController {
                         try
                             set theTitle to (name of t) as text
                         end try
-                        set output to output & windowIndex & tab & tabIndex & tab & activeFlag & tab & theURL & tab & theTitle & linefeed
+                        set output to output & windowIndex & fieldSep & tabIndex & fieldSep & activeFlag & fieldSep & theURL & fieldSep & theTitle & rowSep
                     end repeat
                 end try
             end repeat

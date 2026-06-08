@@ -27,11 +27,11 @@ enum Tools {
                 if tabs.isEmpty { return .text("No Safari tabs open.") }
                 let lines = tabs.map { t in
                     let active = t.isActive ? " *" : "  "
-                    return "[\(t.tabIndex)]\(active) \(t.title.isEmpty ? "(untitled)" : t.title)\n      \(t.url)"
+                    return "[tabId \(t.tabId)]\(active) \(t.title.isEmpty ? "(untitled)" : t.title)\n      \(t.url)"
                         + (t.windowIndex > 1 ? "  (window \(t.windowIndex))" : "")
                 }
                 return .text(
-                    "\(tabs.count) tab(s). '*' marks the active tab in each window:\n\n"
+                    "\(tabs.count) tab(s). '*' marks the active tab; pass the tabId to other tools:\n\n"
                         + lines.joined(separator: "\n"))
             })
 

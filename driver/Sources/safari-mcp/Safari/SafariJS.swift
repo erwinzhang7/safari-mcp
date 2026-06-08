@@ -31,7 +31,7 @@ enum SafariJS {
     static func snapshot(maxElements: Int) -> String {
         """
         (function(){
-          var sel = 'a[href],button,input,textarea,select,[role=button],[role=link],[role=tab],[role=menuitem],[onclick],[contenteditable=""],[contenteditable=true]';
+          var sel = 'a[href],button,input,textarea,select,[role=button],[role=link],[role=tab],[role=menuitem],[onclick],[contenteditable]';
           var nodes = Array.prototype.slice.call(document.querySelectorAll(sel));
           var out = []; var i = 0;
           for (var k = 0; k < nodes.length && out.length < \(maxElements); k++) {
@@ -41,8 +41,17 @@ enum SafariJS {
             var st = window.getComputedStyle(el);
             if (st.display === 'none' || st.visibility === 'hidden') continue;
             i++; var ref = 'e' + i; el.setAttribute('data-smcp-ref', ref);
-            var name = (el.getAttribute('aria-label') || el.value || el.innerText ||
-                        el.getAttribute('placeholder') || el.getAttribute('name') || '');
+            // Prefer stable identifiers; never leak a password field's value, and only
+            // fall back to a non-password input value when there's no label.
+            var name = el.getAttribute('aria-label') || el.getAttribute('placeholder') ||
+                       el.getAttribute('name') || '';
+            if (!name) {
+              if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') {
+                name = el.type === 'password' ? '' : String(el.value || '');
+              } else {
+                name = el.innerText || '';
+              }
+            }
             var item = { ref: ref, tag: el.tagName.toLowerCase(),
                          name: String(name).trim().slice(0,140) };
             var type = el.getAttribute('type'); if (type) item.type = type;
@@ -61,9 +70,10 @@ enum SafariJS {
         """
         (function(){
           var q = \(literal(query));
-          var nodes = [];
-          try { nodes = Array.prototype.slice.call(document.querySelectorAll(q)); } catch(e) {}
-          if (nodes.length === 0) {
+          var nodes = []; var selectorValid = true;
+          try { nodes = Array.prototype.slice.call(document.querySelectorAll(q)); }
+          catch(e) { selectorValid = false; }
+          if (!selectorValid) {
             var all = document.querySelectorAll('a,button,input,textarea,select,[role],label,h1,h2,h3,summary');
             var lq = q.toLowerCase();
             for (var k = 0; k < all.length; k++) {
@@ -127,7 +137,8 @@ enum SafariJS {
           if (!el) return JSON.stringify({ ok:false, error:'element not found' });
           el.focus();
           var val = \(literal(value));
-          if ('value' in el) {
+          if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) {
+            // Use the native prototype setter so frameworks (React) see the change.
             var proto = (el instanceof HTMLTextAreaElement) ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
             var d = Object.getOwnPropertyDescriptor(proto, 'value');
             if (d && d.set) { d.set.call(el, val); } else { el.value = val; }
@@ -136,13 +147,24 @@ enum SafariJS {
           } else if (el.isContentEditable) {
             el.textContent = val;
             el.dispatchEvent(new Event('input', { bubbles:true }));
+          } else if ('value' in el) {
+            // e.g. <select> and custom elements — plain assignment, no input prototype setter
+            // (which would throw an illegal-invocation on a non-input/textarea).
+            el.value = val;
+            el.dispatchEvent(new Event('input', { bubbles:true }));
+            el.dispatchEvent(new Event('change', { bubbles:true }));
           } else {
             return JSON.stringify({ ok:false, error:'element is not editable' });
           }
           if (\(submit ? "true" : "false")) {
             var f = el.form;
             if (f) { f.requestSubmit ? f.requestSubmit() : f.submit(); }
-            else { el.dispatchEvent(new KeyboardEvent('keydown', { key:'Enter', bubbles:true })); }
+            else {
+              var opts = { key:'Enter', code:'Enter', keyCode:13, which:13, bubbles:true, cancelable:true };
+              el.dispatchEvent(new KeyboardEvent('keydown', opts));
+              el.dispatchEvent(new KeyboardEvent('keypress', opts));
+              el.dispatchEvent(new KeyboardEvent('keyup', opts));
+            }
           }
           return JSON.stringify({ ok:true });
         })()

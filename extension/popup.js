@@ -82,11 +82,12 @@
       try {
         api.scripting.executeScript(
           { target: { tabId: tabId }, world: "MAIN", func: function () {
-              return (window.__smcpErrors || []).slice(-20);
+              // null (not []) signals "capture not present on this tab" vs. "no errors".
+              return Array.isArray(window.__smcpErrors) ? window.__smcpErrors.slice(-20) : null;
           } },
           function (results) {
-            if (api.runtime.lastError || !results || !results[0]) return res([]);
-            res(results[0].result || []);
+            if (api.runtime.lastError || !results || !results[0]) return res(null);
+            res(results[0].result);
           }
         );
       } catch (e) { res([]); }
@@ -102,7 +103,9 @@
     }
     state.busy = true; els.send.disabled = true;
     addMsg("user", userText);
-    state.messages.push({ role: "user", content: userText });
+    // Don't commit to history until we get a good reply. Otherwise a failed request leaves
+    // an orphan user turn and the API rejects every later request (roles must alternate).
+    var sendMessages = state.messages.concat([{ role: "user", content: userText }]);
 
     var systemParts = ["You are Claude, embedded in a Safari extension, helping the user with the web page they're viewing. Be concise."];
     if (state.tab) systemParts.push("Current page: " + (state.tab.title || "") + " — " + (state.tab.url || ""));
@@ -113,7 +116,8 @@
     }
     if (els.includeConsole.checked && state.tab) {
       var errs = await getConsoleErrors(state.tab.id);
-      if (errs && errs.length) systemParts.push("Recent console errors:\n" + errs.join("\n"));
+      if (errs === null) addSystem("Console capture not active on this tab — reload the page to enable it.");
+      else if (errs.length) systemParts.push("Recent console errors:\n" + errs.join("\n"));
     }
 
     var thinking = addMsg("assistant", "…");
@@ -130,7 +134,7 @@
           model: state.model,
           max_tokens: 1024,
           system: systemParts.join("\n\n"),
-          messages: state.messages,
+          messages: sendMessages,
         }),
       });
       if (!resp.ok) {
@@ -141,8 +145,14 @@
         var data = await resp.json();
         var text = (data.content || []).filter(function (b) { return b.type === "text"; })
           .map(function (b) { return b.text; }).join("\n").trim();
-        thinking.textContent = text || "(empty response)";
-        state.messages.push({ role: "assistant", content: text });
+        if (text) {
+          thinking.textContent = text;
+          // Commit both turns only on a real reply, keeping roles strictly alternating.
+          state.messages = sendMessages.concat([{ role: "assistant", content: text }]);
+        } else {
+          thinking.textContent = "(empty response)";
+          // Leave history untouched so the next request stays valid.
+        }
       }
     } catch (e) {
       thinking.remove();

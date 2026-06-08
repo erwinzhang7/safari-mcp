@@ -84,21 +84,20 @@
   var XHR = window.XMLHttpRequest;
   if (XHR) {
     var open = XHR.prototype.open;
-    var send = XHR.prototype.send;
     XHR.prototype.open = function (method, url) {
       this.__smcp = { method: method, url: url, start: now() };
-      return open.apply(this, arguments);
-    };
-    XHR.prototype.send = function () {
-      var self = this;
-      if (self.__smcp) {
-        self.addEventListener("loadend", function () {
-          emit({ type: "network", kind: "xhr", method: self.__smcp.method,
-                 url: clip(String(self.__smcp.url), 1000), status: self.status,
-                 ms: now() - self.__smcp.start, ts: now() });
+      // Attach the listener exactly once per XHR instance — reused XHRs (open+send
+      // multiple times) would otherwise accumulate listeners and double-emit.
+      if (!this.__smcpHooked) {
+        this.__smcpHooked = true;
+        this.addEventListener("loadend", function () {
+          if (!this.__smcp) return;
+          emit({ type: "network", kind: "xhr", method: this.__smcp.method,
+                 url: clip(String(this.__smcp.url), 1000), status: this.status,
+                 ms: now() - this.__smcp.start, ts: now() });
         });
       }
-      return send.apply(this, arguments);
+      return open.apply(this, arguments);
     };
   }
 })();

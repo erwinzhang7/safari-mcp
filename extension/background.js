@@ -11,34 +11,44 @@
   var BRIDGE_URL = "ws://127.0.0.1:" + BRIDGE_PORT;
 
   var ws = null;
+  var reconnectTimer = null;
   var backoff = 1000;
   var MAX_BACKOFF = 15000;
   var outbox = [];
   var MAX_OUTBOX = 500;
 
   function connect() {
-    if (ws && (ws.readyState === 0 || ws.readyState === 1)) return;
+    // 0=CONNECTING, 1=OPEN, 2=CLOSING — all "busy"; don't open a second socket.
+    if (ws && (ws.readyState === 0 || ws.readyState === 1 || ws.readyState === 2)) return;
+    var sock;
     try {
-      ws = new WebSocket(BRIDGE_URL);
+      sock = new WebSocket(BRIDGE_URL);
     } catch (e) {
       scheduleReconnect();
       return;
     }
-    ws.addEventListener("open", function () {
+    ws = sock;
+    sock.addEventListener("open", function () {
+      if (ws !== sock) return;
       backoff = 1000;
       flush();
     });
-    ws.addEventListener("close", function () {
+    sock.addEventListener("close", function () {
+      if (ws !== sock) return; // a newer socket superseded this one — ignore the stale close
       ws = null;
       scheduleReconnect();
     });
-    ws.addEventListener("error", function () {
-      try { ws && ws.close(); } catch (_) {}
+    sock.addEventListener("error", function () {
+      try { sock.close(); } catch (_) {}
     });
   }
 
   function scheduleReconnect() {
-    setTimeout(connect, backoff);
+    if (reconnectTimer) return; // collapse multiple triggers into a single pending attempt
+    reconnectTimer = setTimeout(function () {
+      reconnectTimer = null;
+      connect();
+    }, backoff);
     backoff = Math.min(backoff * 2, MAX_BACKOFF);
   }
 
