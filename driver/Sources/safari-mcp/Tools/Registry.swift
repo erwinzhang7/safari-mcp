@@ -4,7 +4,9 @@ import Foundation
 /// natively via AppleScript + injected JS — no extension, no bridge required.
 enum Tools {
 
-    static func makeRegistry(safari: SafariController) -> ToolRegistry {
+    static func makeRegistry(safari: SafariController, logBuffer: LogBuffer, bridge: BridgeServer)
+        -> ToolRegistry
+    {
         let r = ToolRegistry()
 
         // Optional integer tabId targets `tab N of front window` (1-based, from list_tabs);
@@ -208,7 +210,91 @@ enum Tools {
                 return .text(result.isEmpty ? "(no result / undefined)" : result)
             })
 
+        // safari_read_console ------------------------------------------------
+        r.register(
+            ToolSpec(
+                name: "safari_read_console",
+                description:
+                    "Return recent browser console messages captured by the Safari extension "
+                    + "(requires the extension to be connected to the bridge).",
+                inputSchema: [
+                    "type": "object",
+                    "properties": [
+                        "limit": ["type": "integer", "description": "Max messages to return (default 100)."],
+                        "clear": ["type": "boolean", "description": "Clear the buffer after reading (default false)."],
+                    ],
+                ]
+            ) { args in
+                let a = Args(args)
+                let entries = logBuffer.consoleEntries(limit: a.int("limit") ?? 100)
+                if a.bool("clear") == true { logBuffer.clearConsole() }
+                return bridgeResult(
+                    entries: entries, bridge: bridge,
+                    emptyHint: "No console messages buffered.")
+            })
+
+        // safari_read_network ------------------------------------------------
+        r.register(
+            ToolSpec(
+                name: "safari_read_network",
+                description:
+                    "Return recent network requests captured by the Safari extension "
+                    + "(requires the extension to be connected to the bridge).",
+                inputSchema: [
+                    "type": "object",
+                    "properties": [
+                        "limit": ["type": "integer", "description": "Max requests to return (default 100)."],
+                        "clear": ["type": "boolean", "description": "Clear the buffer after reading (default false)."],
+                    ],
+                ]
+            ) { args in
+                let a = Args(args)
+                let entries = logBuffer.networkEntries(limit: a.int("limit") ?? 100)
+                if a.bool("clear") == true { logBuffer.clearNetwork() }
+                return bridgeResult(
+                    entries: entries, bridge: bridge,
+                    emptyHint: "No network requests buffered.")
+            })
+
+        // safari_bridge_status -----------------------------------------------
+        r.register(
+            ToolSpec(
+                name: "safari_bridge_status",
+                description:
+                    "Report whether the Safari extension is connected to the driver's bridge and "
+                    + "how many console/network events are buffered.",
+                inputSchema: ["type": "object", "properties": .object([:])]
+            ) { _ in
+                let counts = logBuffer.counts()
+                let status: JSONValue = [
+                    "extensionConnected": .bool(bridge.isConnected),
+                    "connections": .int(bridge.connectionCount),
+                    "consoleBuffered": .int(counts.console),
+                    "networkBuffered": .int(counts.network),
+                ]
+                return .text(jsonText(status))
+            })
+
         return r
+    }
+
+    /// Encode a JSONValue to compact text, or "{}" on failure.
+    private static func jsonText(_ v: JSONValue) -> String {
+        if let data = try? v.encoded(), let s = String(data: data, encoding: .utf8) { return s }
+        return "{}"
+    }
+
+    /// Format buffered telemetry as a JSON text block, with a hint if empty and the
+    /// extension isn't connected.
+    private static func bridgeResult(entries: [JSONValue], bridge: BridgeServer, emptyHint: String)
+        -> ToolResult
+    {
+        if entries.isEmpty {
+            let suffix = bridge.isConnected ? "" : " (the Safari extension is not connected to the bridge)"
+            return .text(emptyHint + suffix)
+        }
+        let payload: JSONValue = ["count": .int(entries.count), "entries": .array(entries)]
+        return .text(jsonText(payload))
     }
 
     private static func requireLocator(_ a: Args) throws {

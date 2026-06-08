@@ -1,0 +1,157 @@
+import Foundation
+import Network
+
+/// Native WebSocket server (Network.framework, no third-party deps) that the Safari
+/// extension connects to. The extension streams console/network telemetry up; the server
+/// ingests it into the LogBuffer. Bound to loopback only.
+///
+/// Bidirectional-capable: `broadcast` can push JSON to connected clients, reserved for
+/// future driver→extension command routing.
+final class BridgeServer {
+    private let port: UInt16
+    private let logBuffer: LogBuffer
+    private let queue = DispatchQueue(label: "smcp.bridge")
+    private var listener: NWListener?
+    private var connections: [ObjectIdentifier: NWConnection] = [:]
+    private let connLock = NSLock()
+
+    init(port: UInt16, logBuffer: LogBuffer) {
+        self.port = port
+        self.logBuffer = logBuffer
+    }
+
+    var connectionCount: Int {
+        connLock.lock(); defer { connLock.unlock() }
+        return connections.count
+    }
+    var isConnected: Bool { connectionCount > 0 }
+
+    func start() throws {
+        guard let nwPort = NWEndpoint.Port(rawValue: port) else {
+            throw BridgeError.badPort
+        }
+        let params = NWParameters.tcp
+        params.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: nwPort)  // loopback only
+        params.allowLocalEndpointReuse = true
+        let ws = NWProtocolWebSocket.Options()
+        ws.autoReplyPing = true
+        params.defaultProtocolStack.applicationProtocols.insert(ws, at: 0)
+
+        let listener = try NWListener(using: params)
+        listener.newConnectionHandler = { [weak self] conn in self?.accept(conn) }
+        listener.stateUpdateHandler = { state in
+            if case .failed(let error) = state { log("bridge listener failed: \(error)") }
+        }
+        listener.start(queue: queue)
+        self.listener = listener
+    }
+
+    func stop() {
+        listener?.cancel()
+        connLock.lock()
+        for (_, c) in connections { c.cancel() }
+        connections.removeAll()
+        connLock.unlock()
+    }
+
+    // MARK: - Connections
+
+    private func accept(_ conn: NWConnection) {
+        let key = ObjectIdentifier(conn)
+        connLock.lock(); connections[key] = conn; connLock.unlock()
+
+        conn.stateUpdateHandler = { [weak self] state in
+            switch state {
+            case .ready:
+                log("bridge: extension connected")
+                self?.receive(on: conn)
+            case .failed, .cancelled:
+                self?.remove(key)
+            default:
+                break
+            }
+        }
+        conn.start(queue: queue)
+    }
+
+    private func remove(_ key: ObjectIdentifier) {
+        connLock.lock()
+        if connections.removeValue(forKey: key) != nil {
+            log("bridge: extension disconnected")
+        }
+        connLock.unlock()
+    }
+
+    private func receive(on conn: NWConnection) {
+        conn.receiveMessage { [weak self] data, context, _, error in
+            guard let self else { return }
+            if let data, !data.isEmpty,
+                let meta = context?.protocolMetadata(definition: NWProtocolWebSocket.definition)
+                    as? NWProtocolWebSocket.Metadata
+            {
+                switch meta.opcode {
+                case .text, .binary:
+                    self.handleInbound(data)
+                case .close:
+                    conn.cancel()
+                    return
+                default:
+                    break
+                }
+            }
+            if error == nil {
+                self.receive(on: conn)  // keep reading
+            } else {
+                conn.cancel()
+            }
+        }
+    }
+
+    /// One WS message may carry a single event object, or an array of them, or
+    /// `{ events: [...] }`. Newline-batched payloads are also tolerated.
+    private func handleInbound(_ data: Data) {
+        guard let value = try? JSONValue.decode(data) else {
+            // try newline-delimited batch
+            if let text = String(data: data, encoding: .utf8) {
+                for line in text.split(separator: "\n") {
+                    if let v = try? JSONValue.decode(Data(line.utf8)) { ingestOne(v) }
+                }
+            }
+            return
+        }
+        ingestOne(value)
+    }
+
+    private func ingestOne(_ value: JSONValue) {
+        if let arr = value.arrayValue {
+            for v in arr { logBuffer.ingest(v) }
+        } else if let events = value["events"]?.arrayValue {
+            for v in events { logBuffer.ingest(v) }
+        } else {
+            logBuffer.ingest(value)
+        }
+    }
+
+    // MARK: - Broadcast (reserved for driver→extension commands)
+
+    func broadcast(_ value: JSONValue) {
+        guard let data = try? value.encoded() else { return }
+        let meta = NWProtocolWebSocket.Metadata(opcode: .text)
+        let context = NWConnection.ContentContext(identifier: "send", metadata: [meta])
+        connLock.lock()
+        let conns = Array(connections.values)
+        connLock.unlock()
+        for c in conns {
+            c.send(content: data, contentContext: context, isComplete: true, completion: .idempotent)
+        }
+    }
+
+    enum BridgeError: Error, CustomStringConvertible {
+        case badPort
+        var description: String {
+            switch self {
+            case .badPort: return "invalid bridge port"
+            }
+        }
+    }
+}
