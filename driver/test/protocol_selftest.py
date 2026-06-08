@@ -57,8 +57,9 @@ check("notification produced no spurious response",
 tools = responses.get(2, {}).get("result", {}).get("tools", [])
 names = [t["name"] for t in tools]
 expected = {"safari_list_tabs", "safari_navigate", "safari_get_page_text", "safari_read_page",
-            "safari_find", "safari_click", "safari_type", "safari_run_js"}
-check("tools/list returns all 8 tools", set(names) == expected, str(names))
+            "safari_find", "safari_click", "safari_type", "safari_run_js",
+            "safari_read_console", "safari_read_network", "safari_bridge_status"}
+check(f"tools/list returns all {len(expected)} tools", set(names) == expected, str(names))
 check("every tool has an object inputSchema",
       all(t.get("inputSchema", {}).get("type") == "object" for t in tools), "")
 check("every tool has a non-empty description",
