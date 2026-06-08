@@ -19,5 +19,11 @@ xcuserdata/
 *.sock
 /tmp/safari-mcp*.sock
 
-# Spike build artifacts
-spike/bin/
+# Swift / SwiftPM
+.build/
+.swiftpm/
+Package.resolved
+
+# Python
+__pycache__/
+*.pyc
