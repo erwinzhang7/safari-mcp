@@ -1,0 +1,73 @@
+// Background (service worker on Chrome / non-persistent background page on Safari).
+// Maintains a reconnecting WebSocket to the native driver's bridge and forwards the
+// console/network telemetry that content scripts relay up.
+//
+// Note: MV3 background is non-persistent — it sleeps when idle. An open Port from a
+// content script keeps it alive while a monitored tab is in use; on wake we reconnect.
+(function () {
+  var api = typeof browser !== "undefined" ? browser : chrome;
+
+  var BRIDGE_PORT = 8787; // must match the driver's SAFARI_MCP_BRIDGE_PORT
+  var BRIDGE_URL = "ws://127.0.0.1:" + BRIDGE_PORT;
+
+  var ws = null;
+  var backoff = 1000;
+  var MAX_BACKOFF = 15000;
+  var outbox = [];
+  var MAX_OUTBOX = 500;
+
+  function connect() {
+    if (ws && (ws.readyState === 0 || ws.readyState === 1)) return;
+    try {
+      ws = new WebSocket(BRIDGE_URL);
+    } catch (e) {
+      scheduleReconnect();
+      return;
+    }
+    ws.addEventListener("open", function () {
+      backoff = 1000;
+      flush();
+    });
+    ws.addEventListener("close", function () {
+      ws = null;
+      scheduleReconnect();
+    });
+    ws.addEventListener("error", function () {
+      try { ws && ws.close(); } catch (_) {}
+    });
+  }
+
+  function scheduleReconnect() {
+    setTimeout(connect, backoff);
+    backoff = Math.min(backoff * 2, MAX_BACKOFF);
+  }
+
+  function flush() {
+    if (!ws || ws.readyState !== 1) return;
+    while (outbox.length) {
+      var ev = outbox.shift();
+      try {
+        ws.send(JSON.stringify(ev));
+      } catch (e) {
+        outbox.unshift(ev);
+        break;
+      }
+    }
+  }
+
+  function sendEvent(ev) {
+    outbox.push(ev);
+    if (outbox.length > MAX_OUTBOX) outbox.shift(); // drop oldest under backpressure
+    flush();
+  }
+
+  api.runtime.onConnect.addListener(function (port) {
+    if (port.name !== "smcp-telemetry") return;
+    connect(); // a tab is active — make sure we're linked to the driver
+    port.onMessage.addListener(function (msg) {
+      if (msg && msg.type) sendEvent(msg);
+    });
+  });
+
+  connect();
+})();
