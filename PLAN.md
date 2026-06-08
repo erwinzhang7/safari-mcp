@@ -1,154 +1,126 @@
-# Safari MCP — Plan
+# Safari MCP — Plan (revised after research)
 
-A Safari equivalent of "Claude in Chrome": an MCP server + Safari Web Extension that
-lets Claude Code drive Safari (read pages, click, type, screenshot, etc.).
+A Safari equivalent of "Claude in Chrome": an MCP server + Safari Web Extension that lets
+Claude Code drive Safari (read pages, click, type, screenshot, etc.).
 
-**Decisions locked in:**
-- Bridge: **native messaging** (via the containing app's `SafariWebExtensionHandler`)
-- MCP server stack: **TypeScript / Node**
-- Status: planning only (no code yet)
+> **This revises the original plan.** Verified research (`RESEARCH.md`) invalidated two
+> core assumptions: Safari's `connectNative` is *not* a Chrome-style bidirectional port,
+> and a sandboxed extension *cannot* open a plain `/tmp` unix socket. The design below
+> accounts for both. The original (pre-research) plan is preserved in git history.
 
----
+## What changed and why
 
-## Up front: "native messaging" in Safari is not Chrome's native messaging
+| Original assumption | Reality (see RESEARCH.md) | Consequence |
+|---|---|---|
+| `connectNative` = long-lived JS↔native port | Safari: app→JS push only; JS→native is one-shot `sendNativeMessage` | Server-push needs **long-poll** or the containing app |
+| Node↔Swift over a `/tmp` unix socket | Sandbox blocks unix sockets unless in an **App Group container**; our unsigned Node peer may still be refused | Native bridge carries **real, untested sandbox risk** |
+| One bridge choice up front | A localhost **WebSocket** from the SW sidesteps the sandbox entirely | Build a **transport seam**; support both |
 
-Safari does **not** support Chrome-style standalone native messaging hosts (a
-`com.example.host.json` manifest in a well-known dir pointing at a binary). In Safari,
-`browser.runtime.sendNativeMessage` / `connectNative` route **into your containing app's
-`SafariWebExtensionHandler`** (an `NSExtension` Safari spawns). The "application
-identifier" arg is effectively ignored — messages always go to your app's handler.
+## Architecture: a transport-agnostic core with two bridges
 
-Consequence that shapes the whole design: the Node MCP server is a **separate process**
-from the Swift handler, so we still need a local IPC hop between Swift and Node. The
-bridge is really two hops:
-
-```
-Claude Code ──stdio──> Node MCP server ──unix socket──> Swift handler ──native port──> extension bg ──> content script ──> page
-                                          (we build this)   (Apple's channel)
-```
-
-Native messaging buys Apple's sanctioned browser↔app channel and App-Store-friendliness,
-at the cost of writing the Swift handler **and** the Swift↔Node socket. (Pure-WebSocket
-would skip Swift entirely, but opens a localhost port the page connects to — which is
-what we're avoiding.)
-
-## Critical subtlety: use `connectNative`, not `sendNativeMessage`
-
-`sendNativeMessage` is one-shot request/response and spawns a fresh, short-lived handler
-per call — useless for a server that needs to **push** commands into the browser. Use
-**`browser.runtime.connectNative(...)`**: a long-lived port that keeps the handler alive
-for the port's lifetime. The extension opens the port once on startup; commands flow both
-directions over it. Build around this from day one.
-
----
-
-## Architecture / data path
+The 90% that matters — the MCP tool layer and the in-page DOM automation — is **identical
+regardless of transport**. We isolate the transport behind a seam and implement two:
 
 ```
-┌─────────────┐  stdio (MCP)   ┌──────────────────┐  unix domain socket  ┌──────────────────────────┐  native port   ┌──────────────┐
-│ Claude Code │ ─────────────> │ Node MCP server  │ <──────────────────> │ SafariWebExtensionHandler │ <───────────> │ background.js │
-│             │ <───────────── │ (tools + bridge) │ /tmp/safari-mcp.sock │  (Swift, in the app)      │ connectNative  │              │
-└─────────────┘                └──────────────────┘                      └──────────────────────────┘                └──────┬───────┘
-                                                                                                                             │ tabs.sendMessage
-                                                                                                                      ┌──────▼───────┐
-                                                                                                                      │  content.js  │ → DOM/page
-                                                                                                                      └──────────────┘
+                          ┌──────────────────────── shared core (bridge-agnostic) ─────────────────────────┐
+Claude Code ──stdio(MCP)──▶ Node MCP server ──▶ Transport ┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄ Transport ──▶ background.js ──Port──▶ content.js ──▶ page
+                          │  (tools/*.ts)        (server side)                          (SW side)            (executor)   (DOM ops)        │
+                          └────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+                                                         ▲                                    ▲
+                                          ┌──────────────┴───────────────┐      ┌─────────────┴──────────────┐
+                                 Bridge B │ WebSocket (ws://127.0.0.1)   │      │ Native messaging (sendNative │ Bridge A
+                                 (self-   │ SW connects out; Node = WS   │      │ Message long-poll → Swift    │ (user's
+                                  testable)│ server. network.client ent. │      │ handler → unix sock in App   │  choice)
+                                          └──────────────────────────────┘      │ Group container → Node)      │
+                                                                                └──────────────────────────────┘
 ```
 
-Every tool call gets a correlation `id`; responses match back to the pending promise at
-the Node layer. All four hops are async → an id-keyed pending-request map (with timeouts)
-is mandatory.
+- **Bridge B — WebSocket** (primary for self-verification): the SW opens
+  `ws://127.0.0.1:<port>`; Node runs the WS server. Needs `com.apple.security.network.client`
+  on the extension. No Swift, no App Groups. **I can test the whole pipeline end-to-end
+  with this** using a headless WS client, so everything except Safari-specific behavior is
+  verified before you ever touch Xcode.
+- **Bridge A — Native messaging** (what you asked for): SW runs a **long-poll** loop —
+  `sendNativeMessage({type:"dequeue"})`; the **Swift handler** forwards each call over a
+  unix socket in the **App Group container** to Node, which holds the response until a
+  command is queued (or a timeout). Results flow back the same way. Stateless handler, so
+  the non-persistent SW and short-lived handler are both fine. **Carries the unverified
+  sandbox risk** (Node is an unsigned peer) — only testable inside the real `.appex`.
 
-## Components & files
+**Recommendation:** ship **Bridge B (WebSocket)** as the default and keep Bridge A behind
+the seam. Given the research, WebSocket is simpler, has no sandbox-socket uncertainty, and
+the "open port" objection doesn't apply (the *SW* dials out to loopback; no web page is
+involved). We build both; you decide which to enable after testing.
+
+## Protocol (transport-independent)
+
+Newline-delimited JSON, identical over WS and over the native/socket hop:
+
+```ts
+// Command (server → SW)
+{ id: string, kind: "navigate"|"click"|"type"|"getPageText"|"screenshot"|..., tabId?: number, args: {...} }
+// Result (SW → server)
+{ id: string, ok: true, data: {...} } | { id: string, ok: false, error: string }
+// Event (SW → server, unsolicited): { event: "...", ... }
+```
+
+Node owns id↔promise correlation + timeouts. The SW owns the command queue / Port relay to
+the content script. The Swift handler (Bridge A only) is a **pure stateless forwarder**.
+
+## Repo layout
 
 ```
 safari-mcp/
-├── mcp-server/                        # TypeScript / Node
-│   ├── src/
-│   │   ├── index.ts                   # MCP stdio server (@modelcontextprotocol/sdk), registers tools
-│   │   ├── bridge.ts                  # unix-socket server; framing + id→promise correlation, timeouts, reconnect
-│   │   ├── protocol.ts                # shared message types (Command/Result/Event)
-│   │   └── tools/
-│   │       ├── navigate.ts  click.ts  type.ts  screenshot.ts
-│   │       ├── getPageText.ts  readPage.ts  find.ts
-│   │       └── tabs.ts  console.ts
-│   ├── package.json   tsconfig.json
-│
-└── SafariMCPApp/                       # Xcode project (the mandatory containing macOS app)
-    ├── App/                            # minimal SwiftUI: status + "enable in Safari" + socket health
-    └── Extension/                      # the Safari Web Extension target
-        ├── manifest.json               # MV3
-        ├── background.js               # connectNative port ⇄ relay; routes commands to tabs; pushes events
-        ├── content.js                  # DOM reads, element resolution, synthetic input, a11y snapshot
-        ├── Resources/ (icons etc.)
-        └── SafariWebExtensionHandler.swift  # native port endpoint ⇄ unix-socket client to Node
+├── mcp-server/                 # TypeScript / Node — Claude Code connects here
+│   └── src/
+│       ├── index.ts            # McpServer + stdio, registers tools
+│       ├── protocol.ts         # Command/Result/Event types + framing
+│       ├── transport/
+│       │   ├── types.ts        # Transport interface (send command, await result, events)
+│       │   ├── websocket.ts    # Bridge B server
+│       │   └── socket.ts       # Bridge A server (unix socket in App Group container)
+│       ├── bridge.ts           # id↔promise correlation, timeouts, queueing
+│       └── tools/              # navigate, click, type, getPageText, readPage, screenshot, tabs, ...
+├── extension/                  # MV3 Safari web extension (source; converter ingests this)
+│   ├── manifest.json
+│   ├── background.js           # bundled SW: transport + command executor + Port relay
+│   ├── content.js              # DOM ops, element resolution, a11y snapshot, synthetic input
+│   ├── transport-ws.js         # Bridge B client
+│   ├── transport-native.js     # Bridge A client (long-poll sendNativeMessage)
+│   └── Resources/              # icons
+├── spike/                      # standalone Swift socket spike (swiftc, runnable WITHOUT Xcode)
+└── SafariMCPApp/               # generated Xcode project (converter output) + custom handler/entitlements
 ```
 
-## The Swift handler is where most of the new risk lives
-
-`SafariWebExtensionHandler` responsibilities:
-- Implement `NSExtensionRequestHandling` + the messaging entry point; when the port opens,
-  **connect out to the Node unix socket** (`/tmp/safari-mcp.sock` or an App-Group path).
-- Relay frames both directions: native-port message → socket write; socket read → port send.
-- Lifecycle: socket reconnect/backoff if Node isn't up yet; clean teardown when port closes.
-- Swift↔Node IPC: **unix domain socket** is the path of least resistance — Node
-  (`net.createServer` with a path) and Swift (`Network.framework` `NWConnection` to a
-  `.unix` endpoint, or POSIX sockets). XPC is "more correct" but Node can't speak XPC
-  without a shim — avoid.
-
-Prototype this **first, in isolation** (Swift handler ↔ throwaway Node echo) before any
-MCP or DOM code — highest-uncertainty hop, no Chrome analog.
-
-## Message protocol (keep it dead simple)
-
-Newline-delimited JSON over the socket and the native port:
-
-```ts
-// Command (Node → browser)
-{ id: string, kind: "navigate"|"click"|"getPageText"|..., tabId?: number, args: {...} }
-// Result (browser → Node)
-{ id: string, ok: true, data: {...} } | { id: string, ok: false, error: string }
-// Event (browser → Node, unsolicited: console line, navigation, tab close)
-{ event: "console"|"navigated"|"tabClosed", ... }
-```
-
-Safari native messages have a **size cap** (~1MB, historically finicky) → `screenshot`
-and big DOM dumps may need chunking, or pragmatically write the blob to a temp file the
-Node side reads. Plan for chunking in `protocol.ts`.
-
-## Tool surface (mirror Claude-in-Chrome, ship in waves)
+## Tool surface (ship in waves)
 
 - **Wave 1 (proves the pipe):** `tabs_list`, `navigate`, `get_page_text`
-- **Wave 2 (interaction):** `read_page` (a11y/DOM snapshot w/ stable element refs), `find`, `click`, `type`, `form_input`
-- **Wave 3 (observability):** `screenshot` (`tabs.captureVisibleTab`), `read_console`, `tabs_create`/`tabs_close`
-- **Defer / verify early:** network inspection — Safari's `webRequest` is more restricted than Chrome's; confirm availability before promising `read_network`.
+- **Wave 2 (interaction):** `read_page` (a11y/DOM snapshot w/ stable refs), `find`, `click`, `type`, `form_input`
+- **Wave 3 (observability):** `screenshot` (`captureVisibleTab`), `read_console`, `tabs_create`/`close`
+- Defer `read_network` (Safari `webRequest` is limited — verify before promising).
 
-## Build order
+## Build order (revised)
 
-1. **Swift↔Node socket spike.** Echo bytes both ways. No MCP, no DOM. De-risks the unknown hop.
-2. **MCP server skeleton** with `get_page_text`, talking to a fake socket client (Node script pretending to be Swift). Proves the Claude Code ↔ server ↔ socket half independently.
-3. **MV3 extension in Chrome first** (same code mostly runs both) using a stand-in messaging path, to nail `background.js`/`content.js` DOM logic fast.
-4. **Wire native port** (`connectNative`) to the real Swift handler; run `xcrun safari-web-extension-converter ./Extension` to generate the Xcode project, enable via *Develop → Allow Unsigned Extensions*.
-5. **End-to-end wave 1**, then expand tool waves; add id-correlation timeouts, chunking, reconnection.
-6. **Register** the server in Claude Code's MCP config; harden.
+1. ✅ Scaffold + research.
+2. **MCP server core** (protocol, transport seam, bridge, tools) — self-test with a mock client.
+3. **Extension core** — manifest + content.js + background executor + Port relay.
+4. **Bridge B (WebSocket)** both ends — **end-to-end self-test** with a headless WS driver.
+5. **Bridge A (native)** — Swift handler + `transport-native.js` + the **swiftc socket spike** (I run the spike to prove the socket protocol; the *sandboxed* case needs you).
+6. **Xcode project** via converter + App Group entitlements + build attempt.
+7. Docs + Claude Code MCP registration.
 
-## Distribution & signing (decide later, but be aware)
+## What only you can test (I'll flag each as I reach it)
 
-- Dev: *Develop → Allow Unsigned Extensions* must be re-enabled **every Safari launch**; or sign with an Apple Developer cert to make it stick.
-- Ship: app must be **code-signed + notarized** (Developer ID) for sideloading, or go via App Store. The extension can't exist outside the app bundle.
-- The unix socket path should ideally live in an **App Group** container if the app is sandboxed (a sandboxed extension can't write `/tmp` freely).
+- Enabling the unsigned extension (Develop → Allow Unsigned Extensions; resets per launch).
+- Granting Safari's per-site host-access prompts (nothing automates this away).
+- **The Bridge A sandbox question**: whether the `.appex` may connect to Node's unsigned
+  socket in the App Group container. (Bridge B avoids this.)
+- Anything needing your Apple Developer signing identity (stable dev install, notarization).
 
-## Top risks to watch
+## Top risks
 
-1. **Swift handler ↔ Node socket** — highest uncertainty; spike it first.
-2. **`connectNative` lifecycle** — if the port drops, the handler dies; need robust reconnect on both ends.
-3. **Native message size cap** — chunk screenshots/large DOM, or temp-file them.
-4. **Background page lifecycle** — Safari is stricter than Chrome about non-persistent backgrounds; keep the port owner alive.
-5. **Permissions/prompts** — Safari gates host access per-site with prompts; the agent flow must tolerate "not yet granted."
-
----
-
-## Next step
-
-Start with the **Swift↔Node socket spike** (build order #1) — it's the one piece with no
-Chrome analog to lean on.
+1. **Bridge A sandbox / cross-team socket refusal** — unverified; Bridge B is the hedge.
+2. Per-site permission prompts gate *everything* — design tolerates "not yet granted".
+3. Non-persistent SW loses state — persist to `storage`, re-hydrate on wake.
+4. Safari async `sendResponse` is buggy — use Port messaging (done in core).
+5. `captureVisibleTab` / large DOM vs. message-size limits — chunk or use shared container.
