@@ -27,3 +27,7 @@ Package.resolved
 # Python
 __pycache__/
 *.pyc
+
+# Generated Safari Xcode project (regenerate with scripts/build-extension.sh).
+# extension/ is the source of truth; this is a build artifact.
+/app/
