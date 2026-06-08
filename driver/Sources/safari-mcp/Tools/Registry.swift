@@ -194,11 +194,12 @@ enum Tools {
                 name: "safari_run_js",
                 description:
                     "Run arbitrary JavaScript in the page and return its result as text. The all-purpose "
-                    + "escape hatch — have your code return a value (JSON.stringify objects).",
+                    + "escape hatch. Your code runs inside a function body, so use `return` to produce a "
+                    + "value (JSON.stringify objects). Example: `return document.title`.",
                 inputSchema: [
                     "type": "object",
                     "properties": [
-                        "code": ["type": "string", "description": "JavaScript to evaluate in the page."],
+                        "code": ["type": "string", "description": "JavaScript to evaluate; use `return` to yield a value."],
                         "tabId": tabIdProp,
                     ],
                     "required": ["code"],
@@ -206,7 +207,10 @@ enum Tools {
             ) { args in
                 let a = Args(args)
                 let code = try a.requiredString("code")
-                let result = try safari.runJavaScript(code, tabId: a.int("tabId"))
+                // Wrap in an IIFE so the caller's `return` works. Safari's `do JavaScript`
+                // evaluates like eval(), where a top-level `return` is a syntax error.
+                let wrapped = "(function(){\n\(code)\n})()"
+                let result = try safari.runJavaScript(wrapped, tabId: a.int("tabId"))
                 return .text(result.isEmpty ? "(no result / undefined)" : result)
             })
 
