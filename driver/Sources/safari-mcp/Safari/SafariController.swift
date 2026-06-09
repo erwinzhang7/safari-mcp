@@ -1,17 +1,17 @@
 import CoreGraphics
 import Foundation
 
-/// One Safari tab. `tabId` is an opaque address encoding window + tab (windowIndex*1000 +
-/// tabIndex) so a tab in a non-front window can still be targeted.
+/// One Safari tab. `tabId` encodes the window's STABLE id + the tab's index
+/// (windowId*1000 + tabIndex), so a tab keeps the same address across focus/z-order changes
+/// and tabs in non-front windows can be targeted reliably.
 struct TabInfo {
-    let windowIndex: Int
+    let windowId: Int
     let tabIndex: Int
     let isActive: Bool
     let url: String
     let title: String
 
-    /// Stable-ish address passed to other tools' tabId.
-    var tabId: Int { windowIndex * 1000 + tabIndex }
+    var tabId: Int { windowId * 1000 + tabIndex }
 }
 
 /// Drives Safari through its AppleScript dictionary. `runJavaScript` is the workhorse:
@@ -42,7 +42,7 @@ final class SafariController {
             guard f.count >= 5 else { continue }
             tabs.append(
                 TabInfo(
-                    windowIndex: Int(f[0]) ?? 0,
+                    windowId: Int(f[0]) ?? 0,
                     tabIndex: Int(f[1]) ?? 0,
                     isActive: f[2] == "1",
                     url: String(f[3]),
@@ -84,7 +84,7 @@ final class SafariController {
     func windowBoundsForCapture(tabId: Int?, raise: Bool) throws -> CGRect? {
         let winClause: String
         if let tabId, tabId >= 1000 {
-            winClause = "window \(tabId / 1000)"
+            winClause = "window id \(tabId / 1000)"
         } else {
             winClause = "front window"
         }
@@ -117,7 +117,7 @@ final class SafariController {
         guard let tabId, tabId >= 1000 else { return }
         let w = tabId / 1000, t = tabId % 1000
         let source = """
-        tell application "Safari" to set current tab of window \(w) to tab \(t) of window \(w)
+        tell application "Safari" to set current tab of window id \(w) to tab \(t) of window id \(w)
         """
         _ = try? AppleScript.run(source)
     }
@@ -214,25 +214,26 @@ final class SafariController {
     /// nil → the current tab of the front window.
     private func tabClause(_ tabId: Int?) -> String {
         guard let tabId else { return "current tab of front window" }
-        if tabId >= 1000 { return "tab \(tabId % 1000) of window \(tabId / 1000)" }
+        if tabId >= 1000 { return "tab \(tabId % 1000) of window id \(tabId / 1000)" }
         return "tab \(tabId) of front window"
     }
 
-    /// AppleScript reference to the window owning tabId. nil / front-window tabIds → front window.
+    /// AppleScript reference to the window owning tabId (by stable id). nil / front-window
+    /// tabIds → front window.
     private func windowClause(_ tabId: Int?) -> String {
         guard let tabId, tabId >= 1000 else { return "front window" }
-        return "window \(tabId / 1000)"
+        return "window id \(tabId / 1000)"
     }
 
-    /// Resolve a tabId to an AppleScript element reference. tabId >= 1000 encodes
-    /// window*1000+tab; smaller values are treated as a tab index in the front window;
-    /// nil targets the front document.
+    /// Resolve a tabId to an AppleScript document reference. tabId >= 1000 encodes
+    /// windowId*1000+tab (window addressed by its stable id); smaller values are a tab index in
+    /// the front window; nil targets the front document.
     private func targetClause(_ tabId: Int?) -> String {
         guard let tabId else { return "front document" }
         if tabId >= 1000 {
-            let w = tabId / 1000
+            let wid = tabId / 1000
             let t = tabId % 1000
-            return "tab \(t) of window \(w)"
+            return "tab \(t) of window id \(wid)"
         }
         return "tab \(tabId) of front window"
     }
@@ -279,9 +280,12 @@ final class SafariController {
             set fieldSep to (character id 31)
             set rowSep to (character id 30)
             set output to ""
-            set windowIndex to 0
             repeat with w in windows
-                set windowIndex to windowIndex + 1
+                try
+                    set winId to (id of w)
+                on error
+                    set winId to -1
+                end try
                 try
                     set activeTabIndex to (index of current tab of w)
                 on error
@@ -301,7 +305,7 @@ final class SafariController {
                         try
                             set theTitle to (name of t) as text
                         end try
-                        set output to output & windowIndex & fieldSep & tabIndex & fieldSep & activeFlag & fieldSep & theURL & fieldSep & theTitle & rowSep
+                        set output to output & winId & fieldSep & tabIndex & fieldSep & activeFlag & fieldSep & theURL & fieldSep & theTitle & rowSep
                     end repeat
                 end try
             end repeat

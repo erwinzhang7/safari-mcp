@@ -141,10 +141,17 @@ enum ScreenCapture {
         }
         let chosen: [String: Any]
         if let want = wantBounds {
-            chosen =
-                candidates.min {
-                    centerDistance(boundsOf($0), want) < centerDistance(boundsOf($1), want)
-                } ?? candidates[0]
+            // Prefer an EXACT bounds match (AppleScript window bounds == CGWindow bounds, both
+            // top-left points) so stacked/overlapping windows don't get confused; fall back to
+            // closest only if nothing matches.
+            if let exact = candidates.first(where: { boundsMatch(boundsOf($0), want, tol: 4) }) {
+                chosen = exact
+            } else {
+                chosen =
+                    candidates.min {
+                        centerDistance(boundsOf($0), want) < centerDistance(boundsOf($1), want)
+                    } ?? candidates[0]
+            }
         } else {
             chosen = candidates.max { area(boundsOf($0)) < area(boundsOf($1)) } ?? candidates[0]
         }
@@ -163,6 +170,10 @@ enum ScreenCapture {
         return r
     }
     private static func area(_ r: CGRect) -> CGFloat { r.width * r.height }
+    private static func boundsMatch(_ a: CGRect, _ b: CGRect, tol: CGFloat) -> Bool {
+        abs(a.minX - b.minX) <= tol && abs(a.minY - b.minY) <= tol
+            && abs(a.width - b.width) <= tol && abs(a.height - b.height) <= tol
+    }
     private static func centerDistance(_ a: CGRect, _ b: CGRect) -> CGFloat {
         let dx = a.midX - b.midX
         let dy = a.midY - b.midY

@@ -47,10 +47,16 @@ enum Tools {
             ) { _ in
                 let tabs = try safari.listTabs()
                 if tabs.isEmpty { return .text("No Safari tabs open.") }
-                let lines = tabs.map { t in
+                // Friendly per-window ordinal for display (tabId stays the stable id-based value).
+                var winOrdinal: [Int: Int] = [:]
+                for t in tabs where winOrdinal[t.windowId] == nil {
+                    winOrdinal[t.windowId] = winOrdinal.count + 1
+                }
+                let lines = tabs.map { t -> String in
                     let active = t.isActive ? " *" : "  "
+                    let win = winOrdinal[t.windowId] ?? 1
                     return "[tabId \(t.tabId)]\(active) \(t.title.isEmpty ? "(untitled)" : t.title)\n      \(t.url)"
-                        + (t.windowIndex > 1 ? "  (window \(t.windowIndex))" : "")
+                        + (win > 1 ? "  (window \(win))" : "")
                 }
                 return .text(
                     "\(tabs.count) tab(s). '*' marks the active tab; pass the tabId to other tools:\n\n"
