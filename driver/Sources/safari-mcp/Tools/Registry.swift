@@ -854,6 +854,76 @@ enum Tools {
                 return .text(jsonText(status))
             })
 
+        // safari_upload ------------------------------------------------------
+        r.register(
+            ToolSpec(
+                name: "safari_upload",
+                description:
+                    "Upload a local file to the page without the native file picker. Locate the "
+                    + "file <input> (or a drop zone) by 'ref' or 'selector'; the driver reads the "
+                    + "file and injects it via a DataTransfer. Files up to 5MB.",
+                inputSchema: [
+                    "type": "object",
+                    "properties": [
+                        "filePath": ["type": "string", "description": "Absolute path to the local file."],
+                        "ref": ["type": "string", "description": "A ref (from read_page/find) for the file input or drop zone."],
+                        "selector": ["type": "string", "description": "A CSS selector for the file input or drop zone."],
+                        "tabId": tabIdProp,
+                    ],
+                    "required": ["filePath"],
+                ]
+            ) { args in
+                let a = Args(args)
+                try requireAuth(a)
+                let path = try a.requiredString("filePath")
+                guard a.string("ref") != nil || a.string("selector") != nil else {
+                    throw ToolError("Provide a ref or selector for the file input / drop zone.")
+                }
+                guard let data = try? Data(contentsOf: URL(fileURLWithPath: path)) else {
+                    throw ToolError("Could not read file at \(path).")
+                }
+                guard data.count <= 5_000_000 else {
+                    throw ToolError("File is \(data.count) bytes; the 5MB upload cap was exceeded.")
+                }
+                let name = (path as NSString).lastPathComponent
+                let json = try safari.runJavaScript(
+                    SafariJS.uploadFile(
+                        ref: a.string("ref"), selector: a.string("selector"),
+                        base64: data.base64EncodedString(), filename: name,
+                        mime: mimeType(forPath: path)),
+                    tabId: a.int("tabId"))
+                return .text(json)
+            })
+
+        // safari_clipboard ---------------------------------------------------
+        r.register(
+            ToolSpec(
+                name: "safari_clipboard",
+                description:
+                    "Read or write the macOS system clipboard (for copy/paste workflows). "
+                    + "'get' returns the clipboard text; 'set' replaces it. To paste into a field, "
+                    + "'get' then safari_type the text; to copy from a page, select text and read it.",
+                inputSchema: [
+                    "type": "object",
+                    "properties": [
+                        "action": ["type": "string", "enum": ["get", "set"], "description": "get or set the clipboard."],
+                        "text": ["type": "string", "description": "Text to put on the clipboard (for 'set')."],
+                    ],
+                    "required": ["action"],
+                ]
+            ) { args in
+                let a = Args(args)
+                switch try a.requiredString("action") {
+                case "get":
+                    return .text(Clipboard.readString() ?? "")
+                case "set":
+                    Clipboard.writeString(try a.requiredString("text"))
+                    return .text("Clipboard set.")
+                default:
+                    throw ToolError("action must be 'get' or 'set'.")
+                }
+            })
+
         // safari_permissions -------------------------------------------------
         r.register(
             ToolSpec(
@@ -889,6 +959,20 @@ enum Tools {
             })
 
         return r
+    }
+
+    /// Best-effort MIME type from a file extension (for safari_upload).
+    private static func mimeType(forPath path: String) -> String {
+        let map: [String: String] = [
+            "png": "image/png", "jpg": "image/jpeg", "jpeg": "image/jpeg", "gif": "image/gif",
+            "webp": "image/webp", "svg": "image/svg+xml", "heic": "image/heic", "pdf": "application/pdf",
+            "txt": "text/plain", "csv": "text/csv", "json": "application/json", "html": "text/html",
+            "xml": "text/xml", "zip": "application/zip", "mp4": "video/mp4", "mov": "video/quicktime",
+            "webm": "video/webm", "mp3": "audio/mpeg", "doc": "application/msword",
+            "docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            "xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        ]
+        return map[(path as NSString).pathExtension.lowercased()] ?? "application/octet-stream"
     }
 
     /// Header keys whose values are redacted in read_network output unless includeSecrets.

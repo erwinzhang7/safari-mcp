@@ -48,22 +48,23 @@ final class BridgeServer {
         let listener = try NWListener(using: params)
         listener.newConnectionHandler = { [weak self] conn in self?.accept(conn) }
 
-        // Wait synchronously for the listener to become ready (or fail, e.g. port in use) so the
-        // caller's port-scan loop can move on to the next port on failure.
+        // Wait synchronously for the listener to become ready so the caller's port-scan loop can
+        // move on quickly. A taken port goes to `.waiting` (retrying) rather than `.failed`, so
+        // we treat anything that isn't a prompt `.ready` as "try the next port."
         let sem = DispatchSemaphore(value: 0)
-        var bindError: Error?
+        var ready = false
         listener.stateUpdateHandler = { state in
             switch state {
-            case .ready: sem.signal()
-            case .failed(let error): bindError = error; sem.signal()
+            case .ready: ready = true; sem.signal()
+            case .failed, .waiting: sem.signal()  // port in use / unavailable → not ours
             default: break
             }
         }
         listener.start(queue: queue)
-        _ = sem.wait(timeout: .now() + 1.5)
-        if let bindError {
+        _ = sem.wait(timeout: .now() + 0.6)
+        guard ready else {
             listener.cancel()
-            throw bindError
+            throw BridgeError.bindFailed
         }
         self.listener = listener
     }
@@ -186,9 +187,11 @@ final class BridgeServer {
 
     enum BridgeError: Error, CustomStringConvertible {
         case badPort
+        case bindFailed
         var description: String {
             switch self {
             case .badPort: return "invalid bridge port"
+            case .bindFailed: return "could not bind port (in use)"
             }
         }
     }

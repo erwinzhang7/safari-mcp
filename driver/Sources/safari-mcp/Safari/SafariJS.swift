@@ -398,6 +398,43 @@ enum SafariJS {
         """
     }
 
+    /// Upload a file to a page WITHOUT the native picker: decode the driver-provided base64 into
+    /// a File and either assign it to the target `<input type=file>` via a DataTransfer (the
+    /// reliable path — `input.files` IS settable from a DataTransfer's FileList), or, if the
+    /// target is a dropzone, dispatch a synthetic drag-drop carrying the file.
+    static func uploadFile(ref: String?, selector: String?, base64: String, filename: String, mime: String)
+        -> String
+    {
+        """
+        (function(){
+          \(resolver(ref: ref, selector: selector, text: nil))
+          if (!el) return JSON.stringify({ ok:false, error:'element not found' });
+          var bin = atob(\(literal(base64))), n = bin.length, bytes = new Uint8Array(n);
+          for (var i=0;i<n;i++) bytes[i] = bin.charCodeAt(i);
+          var file = new File([bytes], \(literal(filename)), { type: \(literal(mime)) });
+          var dt = new DataTransfer(); dt.items.add(file);
+          var input = (el.tagName === 'INPUT' && (el.type||'').toLowerCase() === 'file')
+            ? el : (el.querySelector ? el.querySelector('input[type=file]') : null);
+          if (input) {
+            input.files = dt.files;
+            input.dispatchEvent(new Event('input', { bubbles:true }));
+            input.dispatchEvent(new Event('change', { bubbles:true }));
+            return JSON.stringify({ ok:true, via:'input', name:file.name, size:file.size });
+          }
+          // Dropzone: synthesize a drag-drop carrying the file.
+          var r = el.getBoundingClientRect();
+          var base = { bubbles:true, cancelable:true, clientX:r.x+r.width/2, clientY:r.y+r.height/2 };
+          ['dragenter','dragover','drop'].forEach(function(t){
+            var ev;
+            try { ev = new DragEvent(t, base); } catch(e){ ev = new Event(t, base); }
+            try { Object.defineProperty(ev, 'dataTransfer', { value: dt }); } catch(e){}
+            el.dispatchEvent(ev);
+          });
+          return JSON.stringify({ ok:true, via:'drop', name:file.name, size:file.size });
+        })()
+        """
+    }
+
     static func computerDrag(x1: Int, y1: Int, x2: Int, y2: Int, modifiers: String?) -> String {
         """
         (function(){
