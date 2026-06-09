@@ -5,6 +5,15 @@
 (function () {
   var api = typeof browser !== "undefined" ? browser : chrome;
 
+  // Re-entry guard: Safari re-injects document_start content scripts on some navigations.
+  // Without this, each re-injection stacks another message listener + relay port, so every
+  // captured event would be forwarded twice (the inject.js page wrapper is already guarded,
+  // so it emits once — the duplication was purely extra relays here). The isolated-world
+  // `window` persists for the life of the document, so this dedupes within a document while
+  // still letting a genuine new-document load wire up fresh.
+  if (window.__smcpContentLoaded) return;
+  window.__smcpContentLoaded = true;
+
   // 1) inject the page-context capture script as early as possible.
   try {
     var s = document.createElement("script");
