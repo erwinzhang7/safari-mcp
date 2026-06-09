@@ -37,6 +37,9 @@ final class Permissions {
 
     private func mutate(_ change: () -> Void) {
         lock.lock()
+        // Merge grants other driver instances persisted since our last write, so concurrent
+        // sessions don't clobber each other's allowlist.
+        if let disk = readFile() { origins.formUnion(disk) }
         change()
         save()
         let snapshot = origins.sorted()
@@ -44,16 +47,20 @@ final class Permissions {
         onChange?(snapshot)
     }
 
-    private func load() {
+    private func readFile() -> Set<String>? {
         guard let data = try? Data(contentsOf: fileURL),
             let arr = try? JSONDecoder().decode([String].self, from: data)
-        else { return }
-        origins = Set(arr)
+        else { return nil }
+        return Set(arr)
+    }
+
+    private func load() {
+        if let disk = readFile() { origins = disk }
     }
 
     private func save() {
         guard let data = try? JSONEncoder().encode(origins.sorted()) else { return }
-        try? data.write(to: fileURL)
+        try? data.write(to: fileURL, options: .atomic)  // temp + rename — no torn reads
     }
 
     /// Normalize a page URL to an origin key (scheme://host[:port], lowercased). Returns nil for

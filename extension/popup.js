@@ -50,6 +50,8 @@
   function refreshPerms() {
     api.runtime.sendMessage({ smcp: "getAllowed" }, function (resp) {
       renderPerms((resp && resp.origins) || []);
+      // The background knows about all driver ports; trust it for bridge status.
+      if (resp && typeof resp.bridge === "boolean") bridgeState(resp.bridge);
     });
   }
 

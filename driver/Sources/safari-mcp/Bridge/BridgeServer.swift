@@ -39,17 +39,32 @@ final class BridgeServer {
         }
         let params = NWParameters.tcp
         params.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: nwPort)  // loopback only
-        params.allowLocalEndpointReuse = true
+        // No endpoint reuse: a port already held by another driver instance must fail to bind so
+        // the caller can try the next port (one distinct bridge per session).
         let ws = NWProtocolWebSocket.Options()
         ws.autoReplyPing = true
         params.defaultProtocolStack.applicationProtocols.insert(ws, at: 0)
 
         let listener = try NWListener(using: params)
         listener.newConnectionHandler = { [weak self] conn in self?.accept(conn) }
+
+        // Wait synchronously for the listener to become ready (or fail, e.g. port in use) so the
+        // caller's port-scan loop can move on to the next port on failure.
+        let sem = DispatchSemaphore(value: 0)
+        var bindError: Error?
         listener.stateUpdateHandler = { state in
-            if case .failed(let error) = state { log("bridge listener failed: \(error)") }
+            switch state {
+            case .ready: sem.signal()
+            case .failed(let error): bindError = error; sem.signal()
+            default: break
+            }
         }
         listener.start(queue: queue)
+        _ = sem.wait(timeout: .now() + 1.5)
+        if let bindError {
+            listener.cancel()
+            throw bindError
+        }
         self.listener = listener
     }
 

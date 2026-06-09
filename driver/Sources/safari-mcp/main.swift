@@ -16,19 +16,35 @@ func bridgePort() -> UInt16 {
 let safari = SafariController()
 let logBuffer = LogBuffer()
 let permissions = Permissions()
-let bridge = BridgeServer(port: bridgePort(), logBuffer: logBuffer, permissions: permissions)
+
+// Multi-instance: each driver binds its own port. Scan a small range from the base port so
+// several Claude sessions can run at once; the extension connects to the whole range and fans
+// telemetry out to every driver. The first free port wins.
+let basePort = bridgePort()
+var started: BridgeServer?
+for candidate in basePort..<(basePort + 10) {
+    let b = BridgeServer(port: candidate, logBuffer: logBuffer, permissions: permissions)
+    do {
+        try b.start()
+        started = b
+        log("bridge listening on ws://127.0.0.1:\(candidate) (waiting for the Safari extension)")
+        break
+    } catch {
+        continue  // port in use (another driver) — try the next
+    }
+}
+if started == nil {
+    // Non-fatal: AppleScript-driven tools work without the bridge; only console/network capture
+    // and the allowlist push need it.
+    log("bridge could not bind any port in \(basePort)..<\(basePort + 10) — capture disabled")
+}
+// Always have an instance for the registry (unstarted fallback is inert: never connected).
+let bridge = started ?? BridgeServer(port: basePort, logBuffer: logBuffer, permissions: permissions)
 // When the allowlist changes (grant dialog, popup, revoke), push it to the extension.
 permissions.onChange = { origins in
-    bridge.broadcast(["type": .string("allowlist"), "origins": .array(origins.map { .string($0) })])
-}
-
-do {
-    try bridge.start()
-    log("bridge listening on ws://127.0.0.1:\(bridgePort()) (waiting for the Safari extension)")
-} catch {
-    // Non-fatal: the AppleScript-driven tools work without the bridge; only console/network
-    // capture needs it.
-    log("bridge failed to start: \(String(describing: error)) — console/network tools disabled")
+    bridge.broadcast([
+        "type": .string("allowlist"), "origins": .array(origins.map { .string($0) }),
+    ])
 }
 
 let registry = Tools.makeRegistry(
