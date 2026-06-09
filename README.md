@@ -78,11 +78,26 @@ The popup then shows capture status for that site; no API key or sign-in needed.
 | `safari_click` | Click by `ref` / `selector` / `text` |
 | `safari_type` | Type into a field by `ref` / `selector` / `locatorText`; optional submit |
 | `safari_run_js` | Run arbitrary JS, return its result (escape hatch) |
-| `safari_read_console` | Recent console messages (needs the extension) |
-| `safari_read_network` | Recent network requests (needs the extension) |
+| `safari_screenshot` | PNG of a Safari window (needs Screen Recording permission) |
+| `safari_new_tab` / `safari_close_tab` / `safari_activate_tab` | Tab management |
+| `safari_reload` / `safari_back` / `safari_forward` | History navigation |
+| `safari_resize_window` | Resize a window (responsive testing) |
+| `safari_scroll` | Scroll by direction/amount, or a `ref`/`selector` into view |
+| `safari_set_value` | Set checkbox/radio/select/input value (`form_input` parity) |
+| `safari_inspect` | Computed styles, bounding box, attributes, `outerHTML` |
+| `safari_storage` | Read/write localStorage, sessionStorage, cookies |
+| `safari_wait_for` | Wait for a selector / text / network-idle (with timeout) |
+| `safari_computer` | Screenshot-driven mouse/keyboard (needs Accessibility permission) |
+| `safari_read_console` | Recent console messages, filterable (needs the extension) |
+| `safari_read_network` | Recent requests + headers/bodies, filterable (needs the extension) |
 | `safari_bridge_status` | Is the extension connected? how much is buffered? |
 
 Most tools take an optional `tabId` (1-based, from `safari_list_tabs`); omit for the active tab.
+
+`safari_read_network` captures request/response headers and (for JSON/text responses) bodies up
+to 16KB; sensitive headers are redacted unless `includeSecrets: true`. `safari_screenshot` and
+`safari_computer` each need a one-time macOS permission grant (Screen Recording / Accessibility)
+for the app running the driver — prompted on first use, and persistent thereafter.
 
 ## Tests
 
