@@ -104,7 +104,87 @@ final class SafariController {
         return CGRect(x: n[0], y: n[1], width: n[2] - n[0], height: n[3] - n[1])
     }
 
+    /// Map a pixel coordinate in a full-window screenshot to a global screen point (top-left
+    /// origin, points) suitable for CGEvent. Uses the window's origin + the display backing
+    /// scale (screenshots are physical px; px / scale = points offset). Independent of page zoom.
+    func imagePointToScreen(imageX: Double, imageY: Double, tabId: Int?) throws -> CGPoint {
+        guard let b = try windowBoundsForCapture(tabId: tabId, raise: false) else {
+            throw ToolError("Could not locate the Safari window to map coordinates.")
+        }
+        let scale = InputControl.backingScale(forTopLeftPoint: b.origin)
+        return CGPoint(x: b.minX + imageX / scale, y: b.minY + imageY / scale)
+    }
+
+    // MARK: - Tabs & window (AppleScript)
+
+    /// Open a new tab (in the front window, or a new document if none), optionally at `url`.
+    @discardableResult
+    func newTab(url: String?) throws -> String {
+        let props = url.map { " with properties {URL:\"\(AppleScript.escape($0))\"}" } ?? ""
+        let source = """
+        tell application "Safari"
+            activate
+            if (count of windows) is 0 then
+                make new document\(props)
+            else
+                tell front window to set current tab to (make new tab\(props))
+            end if
+        end tell
+        """
+        _ = try AppleScript.run(source)
+        return "Opened a new tab\(url.map { " at \($0)" } ?? "")."
+    }
+
+    /// Close the tab addressed by `tabId` (default: current tab of the front window).
+    @discardableResult
+    func closeTab(tabId: Int?) throws -> String {
+        _ = try AppleScript.run("tell application \"Safari\" to close \(tabClause(tabId))")
+        return "Closed tab."
+    }
+
+    /// Make `tabId`'s tab current and raise its window.
+    @discardableResult
+    func activateTab(tabId: Int?) throws -> String {
+        let source = """
+        tell application "Safari"
+            set index of \(windowClause(tabId)) to 1
+            set current tab of \(windowClause(tabId)) to \(tabClause(tabId))
+            activate
+        end tell
+        """
+        _ = try AppleScript.run(source)
+        return "Activated tab."
+    }
+
+    /// Resize the window owning `tabId`, keeping its top-left origin.
+    @discardableResult
+    func setWindowSize(width: Int, height: Int, tabId: Int?) throws -> String {
+        let win = windowClause(tabId)
+        let source = """
+        tell application "Safari"
+            set b to bounds of \(win)
+            set bounds of \(win) to {item 1 of b, item 2 of b, (item 1 of b) + \(width), (item 2 of b) + \(height)}
+        end tell
+        """
+        _ = try AppleScript.run(source)
+        return "Resized window to \(width)×\(height)."
+    }
+
     // MARK: - Internals
+
+    /// AppleScript reference to a *tab* for tabId (vs. targetClause's *document*).
+    /// nil → the current tab of the front window.
+    private func tabClause(_ tabId: Int?) -> String {
+        guard let tabId else { return "current tab of front window" }
+        if tabId >= 1000 { return "tab \(tabId % 1000) of window \(tabId / 1000)" }
+        return "tab \(tabId) of front window"
+    }
+
+    /// AppleScript reference to the window owning tabId. nil / front-window tabIds → front window.
+    private func windowClause(_ tabId: Int?) -> String {
+        guard let tabId, tabId >= 1000 else { return "front window" }
+        return "window \(tabId / 1000)"
+    }
 
     /// Resolve a tabId to an AppleScript element reference. tabId >= 1000 encodes
     /// window*1000+tab; smaller values are treated as a tab index in the front window;

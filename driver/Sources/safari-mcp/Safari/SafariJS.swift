@@ -170,4 +170,106 @@ enum SafariJS {
         })()
         """
     }
+
+    /// Set a form control's value/checked state (checkbox/radio, select, input, textarea,
+    /// contenteditable), dispatching input/change so frameworks observe it. (form_input parity.)
+    static func setValue(value: String, ref: String?, selector: String?) -> String {
+        """
+        (function(){
+          \(resolver(ref: ref, selector: selector, text: nil))
+          if (!el) return JSON.stringify({ ok:false, error:'element not found' });
+          var raw = \(literal(value));
+          if (el.focus) el.focus();
+          var t = (el.type || '').toLowerCase();
+          if (el instanceof HTMLInputElement && (t === 'checkbox' || t === 'radio')) {
+            el.checked = (raw === 'true' || raw === '1' || raw === 'on' || raw === 'checked');
+            el.dispatchEvent(new Event('input', { bubbles:true }));
+            el.dispatchEvent(new Event('change', { bubbles:true }));
+          } else if (el instanceof HTMLSelectElement) {
+            var set = false;
+            for (var i=0;i<el.options.length;i++){ var o=el.options[i];
+              if (o.value === raw || o.text === raw){ el.selectedIndex = i; set = true; break; } }
+            if (!set) el.value = raw;
+            el.dispatchEvent(new Event('input', { bubbles:true }));
+            el.dispatchEvent(new Event('change', { bubbles:true }));
+          } else if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) {
+            var proto = (el instanceof HTMLTextAreaElement) ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+            var d = Object.getOwnPropertyDescriptor(proto, 'value');
+            if (d && d.set) { d.set.call(el, raw); } else { el.value = raw; }
+            el.dispatchEvent(new Event('input', { bubbles:true }));
+            el.dispatchEvent(new Event('change', { bubbles:true }));
+          } else if (el.isContentEditable) {
+            el.textContent = raw;
+            el.dispatchEvent(new Event('input', { bubbles:true }));
+          } else {
+            return JSON.stringify({ ok:false, error:'element is not a settable control' });
+          }
+          return JSON.stringify({ ok:true, tag: el.tagName.toLowerCase(), type: t || undefined });
+        })()
+        """
+    }
+
+    /// Scroll to an element (ref/selector) or by a direction/amount over the window.
+    static func scroll(ref: String?, selector: String?, direction: String, amount: Int) -> String {
+        """
+        (function(){
+          \(resolver(ref: ref, selector: selector, text: nil))
+          if (el) {
+            el.scrollIntoView({ block:'center', inline:'center' });
+            return JSON.stringify({ ok:true, scrolledTo:'element', x:window.scrollX, y:window.scrollY });
+          }
+          var dir = \(literal(direction)); var amt = \(amount);
+          var dx = 0, dy = 0;
+          if (dir === 'down') dy = amt; else if (dir === 'up') dy = -amt;
+          else if (dir === 'right') dx = amt; else if (dir === 'left') dx = -amt;
+          window.scrollBy(dx, dy);
+          return JSON.stringify({ ok:true, x:window.scrollX, y:window.scrollY });
+        })()
+        """
+    }
+
+    /// Inspect an element: computed style subset, bounding box, attributes, clipped outerHTML.
+    static func inspect(ref: String?, selector: String?, text: String?) -> String {
+        """
+        (function(){
+          \(resolver(ref: ref, selector: selector, text: text))
+          if (!el) return JSON.stringify({ ok:false, error:'element not found' });
+          var r = el.getBoundingClientRect();
+          var cs = window.getComputedStyle(el);
+          var props = ['display','position','visibility','opacity','color','background-color',
+            'font-size','font-weight','width','height','margin','padding','border',
+            'z-index','overflow','flex-direction','justify-content','align-items'];
+          var styles = {}; props.forEach(function(p){ styles[p] = cs.getPropertyValue(p); });
+          var attrs = {}; for (var i=0;i<el.attributes.length;i++){ var a=el.attributes[i]; attrs[a.name]=a.value; }
+          return JSON.stringify({ ok:true, tag: el.tagName.toLowerCase(),
+            rect: { x:r.x, y:r.y, width:r.width, height:r.height, top:r.top, left:r.left },
+            attributes: attrs, styles: styles,
+            text: String(el.innerText || '').trim().slice(0,500),
+            outerHTML: String(el.outerHTML || '').slice(0,4000) });
+        })()
+        """
+    }
+
+    /// Read/write web storage (localStorage/sessionStorage) and document.cookie.
+    static func storage(area: String, action: String, key: String?, value: String?) -> String {
+        """
+        (function(){
+          var area = \(literal(area)), action = \(literal(action));
+          var key = \(literal(key ?? "")), value = \(literal(value ?? ""));
+          if (area === 'cookie') {
+            if (action === 'get' || action === 'all') return JSON.stringify({ ok:true, cookie: document.cookie });
+            if (action === 'set') { document.cookie = key + '=' + value + '; path=/'; return JSON.stringify({ ok:true }); }
+            if (action === 'remove') { document.cookie = key + '=; path=/; expires=Thu, 01 Jan 1970 00:00:00 GMT'; return JSON.stringify({ ok:true }); }
+            return JSON.stringify({ ok:false, error:'cookie supports get/all/set/remove' });
+          }
+          var s = (area === 'session') ? sessionStorage : localStorage;
+          if (action === 'get') return JSON.stringify({ ok:true, value: s.getItem(key) });
+          if (action === 'set') { s.setItem(key, value); return JSON.stringify({ ok:true }); }
+          if (action === 'remove') { s.removeItem(key); return JSON.stringify({ ok:true }); }
+          if (action === 'clear') { s.clear(); return JSON.stringify({ ok:true }); }
+          if (action === 'all') { var o={}; for (var i=0;i<s.length;i++){ var k=s.key(i); o[k]=s.getItem(k); } return JSON.stringify({ ok:true, items:o }); }
+          return JSON.stringify({ ok:false, error:'unknown action (get/set/remove/clear/all)' });
+        })()
+        """
+    }
 }

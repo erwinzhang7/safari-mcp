@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 
 /// Builds the wave-1 tool set on top of a SafariController. Every tool drives Safari
@@ -249,6 +250,444 @@ enum Tools {
                 }
             })
 
+        // safari_new_tab -----------------------------------------------------
+        r.register(
+            ToolSpec(
+                name: "safari_new_tab",
+                description: "Open a new Safari tab, optionally at a URL.",
+                inputSchema: [
+                    "type": "object",
+                    "properties": [
+                        "url": ["type": "string", "description": "Optional absolute URL to open."]
+                    ],
+                ]
+            ) { args in
+                .text(try safari.newTab(url: Args(args).string("url")))
+            })
+
+        // safari_close_tab ---------------------------------------------------
+        r.register(
+            ToolSpec(
+                name: "safari_close_tab",
+                description: "Close a tab (default: the current tab of the front window).",
+                inputSchema: ["type": "object", "properties": ["tabId": tabIdProp]]
+            ) { args in
+                .text(try safari.closeTab(tabId: Args(args).int("tabId")))
+            })
+
+        // safari_activate_tab ------------------------------------------------
+        r.register(
+            ToolSpec(
+                name: "safari_activate_tab",
+                description: "Make a tab the active tab and raise its window to the front.",
+                inputSchema: [
+                    "type": "object", "properties": ["tabId": tabIdProp], "required": ["tabId"],
+                ]
+            ) { args in
+                .text(try safari.activateTab(tabId: Args(args).int("tabId")))
+            })
+
+        // safari_reload ------------------------------------------------------
+        r.register(
+            ToolSpec(
+                name: "safari_reload",
+                description: "Reload the page in a tab.",
+                inputSchema: ["type": "object", "properties": ["tabId": tabIdProp]]
+            ) { args in
+                _ = try safari.runJavaScript("location.reload()", tabId: Args(args).int("tabId"))
+                return .text("Reloaded.")
+            })
+
+        // safari_back / safari_forward ---------------------------------------
+        r.register(
+            ToolSpec(
+                name: "safari_back",
+                description: "Go back one entry in the tab's history.",
+                inputSchema: ["type": "object", "properties": ["tabId": tabIdProp]]
+            ) { args in
+                _ = try safari.runJavaScript("history.back()", tabId: Args(args).int("tabId"))
+                return .text("Went back.")
+            })
+        r.register(
+            ToolSpec(
+                name: "safari_forward",
+                description: "Go forward one entry in the tab's history.",
+                inputSchema: ["type": "object", "properties": ["tabId": tabIdProp]]
+            ) { args in
+                _ = try safari.runJavaScript("history.forward()", tabId: Args(args).int("tabId"))
+                return .text("Went forward.")
+            })
+
+        // safari_resize_window -----------------------------------------------
+        r.register(
+            ToolSpec(
+                name: "safari_resize_window",
+                description:
+                    "Resize the window owning a tab (keeps its top-left origin). Useful for "
+                    + "testing responsive layouts.",
+                inputSchema: [
+                    "type": "object",
+                    "properties": [
+                        "width": ["type": "integer", "description": "Target window width in pixels."],
+                        "height": ["type": "integer", "description": "Target window height in pixels."],
+                        "tabId": tabIdProp,
+                    ],
+                    "required": ["width", "height"],
+                ]
+            ) { args in
+                let a = Args(args)
+                guard let w = a.int("width"), let h = a.int("height") else {
+                    throw ToolError("Provide width and height.")
+                }
+                return .text(try safari.setWindowSize(width: w, height: h, tabId: a.int("tabId")))
+            })
+
+        // safari_scroll ------------------------------------------------------
+        r.register(
+            ToolSpec(
+                name: "safari_scroll",
+                description:
+                    "Scroll the page. Provide a ref/selector to scroll that element into view, or "
+                    + "a direction (+ optional amount in px) to scroll the window.",
+                inputSchema: [
+                    "type": "object",
+                    "properties": [
+                        "direction": [
+                            "type": "string", "enum": ["up", "down", "left", "right"],
+                            "description": "Scroll direction (when no ref/selector given).",
+                        ],
+                        "amount": ["type": "integer", "description": "Pixels to scroll (default 600)."],
+                        "ref": ["type": "string", "description": "A ref to scroll into view."],
+                        "selector": ["type": "string", "description": "A CSS selector to scroll into view."],
+                        "tabId": tabIdProp,
+                    ],
+                ]
+            ) { args in
+                let a = Args(args)
+                let json = try safari.runJavaScript(
+                    SafariJS.scroll(
+                        ref: a.string("ref"), selector: a.string("selector"),
+                        direction: a.string("direction") ?? "down", amount: a.int("amount") ?? 600),
+                    tabId: a.int("tabId"))
+                return .text(json)
+            })
+
+        // safari_set_value ---------------------------------------------------
+        r.register(
+            ToolSpec(
+                name: "safari_set_value",
+                description:
+                    "Set a form control's value or checked state (checkbox/radio, select, input, "
+                    + "textarea, contenteditable). Locate by 'ref' or 'selector'. For checkboxes "
+                    + "pass \"true\"/\"false\"; for selects pass the option value or visible text.",
+                inputSchema: [
+                    "type": "object",
+                    "properties": [
+                        "value": ["type": "string", "description": "Value to set (or true/false for checkboxes)."],
+                        "ref": ["type": "string", "description": "A ref from safari_read_page or safari_find."],
+                        "selector": ["type": "string", "description": "A CSS selector."],
+                        "tabId": tabIdProp,
+                    ],
+                    "required": ["value"],
+                ]
+            ) { args in
+                let a = Args(args)
+                let value = try a.requiredString("value")
+                guard a.string("ref") != nil || a.string("selector") != nil else {
+                    throw ToolError("Provide a ref or selector to locate the control.")
+                }
+                let json = try safari.runJavaScript(
+                    SafariJS.setValue(value: value, ref: a.string("ref"), selector: a.string("selector")),
+                    tabId: a.int("tabId"))
+                return .text(json)
+            })
+
+        // safari_inspect -----------------------------------------------------
+        r.register(
+            ToolSpec(
+                name: "safari_inspect",
+                description:
+                    "Inspect an element: computed styles, bounding box, attributes, and outerHTML. "
+                    + "Locate by 'ref', 'selector', or 'text'.",
+                inputSchema: [
+                    "type": "object",
+                    "properties": [
+                        "ref": ["type": "string", "description": "A ref from safari_read_page or safari_find."],
+                        "selector": ["type": "string", "description": "A CSS selector."],
+                        "text": ["type": "string", "description": "Visible text the element contains."],
+                        "tabId": tabIdProp,
+                    ],
+                ]
+            ) { args in
+                let a = Args(args)
+                try requireLocator(a)
+                let json = try safari.runJavaScript(
+                    SafariJS.inspect(ref: a.string("ref"), selector: a.string("selector"), text: a.string("text")),
+                    tabId: a.int("tabId"))
+                return .text(json)
+            })
+
+        // safari_storage -----------------------------------------------------
+        r.register(
+            ToolSpec(
+                name: "safari_storage",
+                description:
+                    "Read or write the page's localStorage, sessionStorage, or cookies. "
+                    + "Useful for debugging auth/session state. (Non-httpOnly cookies only.)",
+                inputSchema: [
+                    "type": "object",
+                    "properties": [
+                        "area": [
+                            "type": "string", "enum": ["local", "session", "cookie"],
+                            "description": "Which store to act on.",
+                        ],
+                        "action": [
+                            "type": "string", "enum": ["get", "set", "remove", "clear", "all"],
+                            "description": "get/set/remove a key, clear all, or list all (cookie: get/all/set/remove).",
+                        ],
+                        "key": ["type": "string", "description": "Key (for get/set/remove)."],
+                        "value": ["type": "string", "description": "Value (for set)."],
+                        "tabId": tabIdProp,
+                    ],
+                    "required": ["area", "action"],
+                ]
+            ) { args in
+                let a = Args(args)
+                let area = try a.requiredString("area")
+                let action = try a.requiredString("action")
+                let json = try safari.runJavaScript(
+                    SafariJS.storage(area: area, action: action, key: a.string("key"), value: a.string("value")),
+                    tabId: a.int("tabId"))
+                return .text(json)
+            })
+
+        // safari_wait_for ----------------------------------------------------
+        r.register(
+            ToolSpec(
+                name: "safari_wait_for",
+                description:
+                    "Block until a condition holds, or timeout. Modes: 'selector' (element present), "
+                    + "'text' (visible text present), or 'network_idle' (no new network events for a "
+                    + "quiet period). Returns whether the condition was met.",
+                inputSchema: [
+                    "type": "object",
+                    "properties": [
+                        "selector": ["type": "string", "description": "Wait until this CSS selector matches an element."],
+                        "text": ["type": "string", "description": "Wait until this text appears in the page."],
+                        "networkIdle": ["type": "boolean", "description": "Wait until no network events arrive for idleMs."],
+                        "timeoutMs": ["type": "integer", "description": "Max wait in ms (default 10000)."],
+                        "idleMs": ["type": "integer", "description": "Quiet period for network_idle (default 1000)."],
+                        "tabId": tabIdProp,
+                    ],
+                ]
+            ) { args in
+                let a = Args(args)
+                let tabId = a.int("tabId")
+                let timeoutMs = a.int("timeoutMs") ?? 10000
+                let deadline = Date().addingTimeInterval(Double(timeoutMs) / 1000.0)
+
+                if let sel = a.string("selector") {
+                    let probe = "(function(){return !!document.querySelector(\(SafariJS.literal(sel)))})()"
+                    return .text(pollUntilTrue(probe, safari, tabId, deadline, "selector \(sel)"))
+                }
+                if let text = a.string("text") {
+                    let probe =
+                        "(function(){return (document.body?document.body.innerText:'').indexOf(\(SafariJS.literal(text)))>=0})()"
+                    return .text(pollUntilTrue(probe, safari, tabId, deadline, "text \"\(text)\""))
+                }
+                if a.bool("networkIdle") == true {
+                    let idleMs = a.int("idleMs") ?? 1000
+                    var lastCount = logBuffer.counts().network
+                    var lastChange = Date()
+                    while Date() < deadline {
+                        usleep(150_000)
+                        let c = logBuffer.counts().network
+                        if c != lastCount { lastCount = c; lastChange = Date() }
+                        if Date().timeIntervalSince(lastChange) * 1000 >= Double(idleMs) {
+                            return .text("Network idle for \(idleMs)ms.")
+                        }
+                    }
+                    return .text("Timed out waiting for network idle.")
+                }
+                throw ToolError("Provide one of: selector, text, or networkIdle.")
+            })
+
+        // safari_computer ----------------------------------------------------
+        r.register(
+            ToolSpec(
+                name: "safari_computer",
+                description:
+                    "Screenshot-driven mouse/keyboard control of Safari, like Claude-in-Chrome's "
+                    + "computer tool. Coordinates are PIXEL positions in the image returned by the "
+                    + "'screenshot' action (full Safari window). Actions: screenshot, zoom, "
+                    + "left_click, right_click, double_click, triple_click, hover, scroll, "
+                    + "left_click_drag, key, type, wait, scroll_to. Mouse/keyboard actions need "
+                    + "the macOS Accessibility permission (prompted on first use).",
+                inputSchema: [
+                    "type": "object",
+                    "properties": [
+                        "action": [
+                            "type": "string",
+                            "enum": [
+                                "screenshot", "zoom", "left_click", "right_click", "double_click",
+                                "triple_click", "hover", "scroll", "left_click_drag", "key", "type",
+                                "wait", "scroll_to",
+                            ],
+                            "description": "The action to perform.",
+                        ],
+                        "coordinate": [
+                            "type": "array", "items": ["type": "number"],
+                            "description": "[x, y] image-pixel target for click/hover/scroll (and drag end).",
+                        ],
+                        "start_coordinate": [
+                            "type": "array", "items": ["type": "number"],
+                            "description": "[x, y] start point for left_click_drag.",
+                        ],
+                        "region": [
+                            "type": "array", "items": ["type": "number"],
+                            "description": "[x0,y0,x1,y1] image-pixel rect to crop for 'zoom'.",
+                        ],
+                        "text": ["type": "string", "description": "Text to type, or key combo for 'key' (e.g. \"cmd+a\", \"Enter\")."],
+                        "scroll_direction": ["type": "string", "enum": ["up", "down", "left", "right"], "description": "Direction for 'scroll'."],
+                        "scroll_amount": ["type": "integer", "description": "Scroll wheel ticks (default 3)."],
+                        "modifiers": ["type": "string", "description": "Modifier keys for clicks, e.g. \"cmd\", \"shift+alt\"."],
+                        "repeat": ["type": "integer", "description": "Repeat count for 'key' (default 1)."],
+                        "duration": ["type": "number", "description": "Seconds to wait for 'wait' (max 10)."],
+                        "ref": ["type": "string", "description": "Element ref (from read_page/find) — for clicks (DOM click) and scroll_to."],
+                        "tabId": tabIdProp,
+                    ],
+                    "required": ["action"],
+                ]
+            ) { args in
+                let a = Args(args)
+                let action = try a.requiredString("action")
+                let tabId = a.int("tabId")
+                func coord(_ key: String) -> CGPoint? {
+                    guard let arr = a.raw[key]?.arrayValue, arr.count >= 2,
+                        let x = arr[0].doubleValue, let y = arr[1].doubleValue
+                    else { return nil }
+                    return CGPoint(x: x, y: y)
+                }
+                func screenshotResult() throws -> ToolResult {
+                    let bounds = try? safari.windowBoundsForCapture(tabId: tabId, raise: false)
+                    let png = try ScreenCapture.capturePNG(matchingBounds: bounds)
+                    return ToolResult(content: [
+                        .image(base64: png.base64EncodedString(), mimeType: "image/png")
+                    ])
+                }
+                let flags = parseFlags(a.string("modifiers"))
+
+                do {
+                    switch action {
+                    case "screenshot":
+                        return try screenshotResult()
+
+                    case "zoom":
+                        guard let arr = a.raw["region"]?.arrayValue, arr.count >= 4,
+                            let x0 = arr[0].doubleValue, let y0 = arr[1].doubleValue,
+                            let x1 = arr[2].doubleValue, let y1 = arr[3].doubleValue
+                        else { throw ToolError("zoom requires region [x0,y0,x1,y1].") }
+                        let bounds = try? safari.windowBoundsForCapture(tabId: tabId, raise: false)
+                        let png = try ScreenCapture.capturePNG(matchingBounds: bounds)
+                        let rect = CGRect(x: x0, y: y0, width: x1 - x0, height: y1 - y0)
+                        let cropped = try ScreenCapture.crop(pngData: png, region: rect, scale: 1.0)
+                        return ToolResult(content: [
+                            .image(base64: cropped.base64EncodedString(), mimeType: "image/png")
+                        ])
+
+                    case "left_click", "right_click", "double_click", "triple_click":
+                        // A ref locator → reliable DOM click; otherwise CGEvent at coordinates.
+                        if let ref = a.string("ref") {
+                            let json = try safari.runJavaScript(
+                                SafariJS.click(ref: ref, selector: nil, text: nil), tabId: tabId)
+                            return .text(json)
+                        }
+                        guard let c = coord("coordinate") else {
+                            throw ToolError("\(action) requires coordinate [x,y] or a ref.")
+                        }
+                        try InputControl.ensureTrusted()
+                        let p = try safari.imagePointToScreen(imageX: c.x, imageY: c.y, tabId: tabId)
+                        let button: CGMouseButton = action == "right_click" ? .right : .left
+                        let clicks = action == "double_click" ? 2 : action == "triple_click" ? 3 : 1
+                        InputControl.click(at: p, button: button, clicks: clicks, flags: flags)
+                        return .text("\(action) at image (\(Int(c.x)),\(Int(c.y))).")
+
+                    case "hover":
+                        guard let c = coord("coordinate") else { throw ToolError("hover requires coordinate [x,y].") }
+                        try InputControl.ensureTrusted()
+                        let p = try safari.imagePointToScreen(imageX: c.x, imageY: c.y, tabId: tabId)
+                        InputControl.move(to: p)
+                        return .text("Moved to image (\(Int(c.x)),\(Int(c.y))).")
+
+                    case "scroll":
+                        let c = coord("coordinate")
+                        let amount = a.int("scroll_amount") ?? 3
+                        let dir = a.string("scroll_direction") ?? "down"
+                        var dx = 0, dy = 0
+                        switch dir {
+                        case "down": dy = amount
+                        case "up": dy = -amount
+                        case "right": dx = amount
+                        case "left": dx = -amount
+                        default: break
+                        }
+                        try InputControl.ensureTrusted()
+                        // Default to the window center when no point is given.
+                        let p: CGPoint
+                        if let c {
+                            p = try safari.imagePointToScreen(imageX: c.x, imageY: c.y, tabId: tabId)
+                        } else if let b = try? safari.windowBoundsForCapture(tabId: tabId, raise: false) {
+                            p = CGPoint(x: b.midX, y: b.midY)
+                        } else {
+                            throw ToolError("Could not locate the Safari window to scroll.")
+                        }
+                        InputControl.scroll(at: p, dx: dx, dy: dy)
+                        return .text("Scrolled \(dir) by \(amount).")
+
+                    case "left_click_drag":
+                        guard let s = coord("start_coordinate"), let e = coord("coordinate") else {
+                            throw ToolError("left_click_drag requires start_coordinate and coordinate.")
+                        }
+                        try InputControl.ensureTrusted()
+                        let sp = try safari.imagePointToScreen(imageX: s.x, imageY: s.y, tabId: tabId)
+                        let ep = try safari.imagePointToScreen(imageX: e.x, imageY: e.y, tabId: tabId)
+                        InputControl.drag(from: sp, to: ep, flags: flags)
+                        return .text("Dragged from (\(Int(s.x)),\(Int(s.y))) to (\(Int(e.x)),\(Int(e.y))).")
+
+                    case "key":
+                        let combo = try a.requiredString("text")
+                        try InputControl.ensureTrusted()
+                        try InputControl.pressKey(combo, repeatCount: a.int("repeat") ?? 1)
+                        return .text("Pressed \(combo).")
+
+                    case "type":
+                        let text = try a.requiredString("text")
+                        try InputControl.ensureTrusted()
+                        InputControl.typeText(text)
+                        return .text("Typed \(text.count) characters.")
+
+                    case "wait":
+                        let secs = min(max(a.raw["duration"]?.doubleValue ?? 1, 0), 10)
+                        usleep(useconds_t(secs * 1_000_000))
+                        return .text("Waited \(secs)s.")
+
+                    case "scroll_to":
+                        guard let ref = a.string("ref") else { throw ToolError("scroll_to requires a ref.") }
+                        let json = try safari.runJavaScript(
+                            SafariJS.scroll(ref: ref, selector: nil, direction: "down", amount: 0),
+                            tabId: tabId)
+                        return .text(json)
+
+                    default:
+                        throw ToolError("Unknown action '\(action)'.")
+                    }
+                } catch let e as ScreenCapture.Failure {
+                    return .failure(e.description)
+                } catch let e as InputControl.Failure {
+                    return .failure(e.description)
+                }
+            })
+
         // safari_read_console ------------------------------------------------
         r.register(
             ToolSpec(
@@ -380,5 +819,36 @@ enum Tools {
         guard a.string("ref") != nil || a.string("selector") != nil || a.string("text") != nil else {
             throw ToolError("Provide one of: ref, selector, or text to locate the element.")
         }
+    }
+
+    /// Parse a "cmd+shift" style modifier string into CGEventFlags for click/drag.
+    private static func parseFlags(_ s: String?) -> CGEventFlags {
+        guard let s else { return [] }
+        var f: CGEventFlags = []
+        for m in s.lowercased().split(separator: "+").map({ $0.trimmingCharacters(in: .whitespaces) }) {
+            switch m {
+            case "cmd", "command", "meta", "win": f.insert(.maskCommand)
+            case "shift": f.insert(.maskShift)
+            case "alt", "option", "opt": f.insert(.maskAlternate)
+            case "ctrl", "control": f.insert(.maskControl)
+            default: break
+            }
+        }
+        return f
+    }
+
+    /// Poll a boolean JS probe until it returns true or the deadline passes. The probe must be
+    /// an expression evaluating to a JS boolean (runJavaScript coerces it to "true"/"false").
+    private static func pollUntilTrue(
+        _ probe: String, _ safari: SafariController, _ tabId: Int?, _ deadline: Date,
+        _ what: String
+    ) -> String {
+        while Date() < deadline {
+            if let r = try? safari.runJavaScript(probe, tabId: tabId), r == "true" {
+                return "Condition met: \(what)."
+            }
+            usleep(150_000)
+        }
+        return "Timed out waiting for \(what)."
     }
 }
