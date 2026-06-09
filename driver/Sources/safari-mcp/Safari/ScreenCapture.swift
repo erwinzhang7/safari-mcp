@@ -1,0 +1,141 @@
+import AppKit
+import CoreGraphics
+import Foundation
+
+/// Captures the rendered pixels of a Safari window and returns them as PNG data. Native: a
+/// CoreGraphics window lookup picks the right Safari window, then `/usr/sbin/screencapture
+/// -l <windowID>` grabs it (works even if the window isn't frontmost). No third-party deps.
+///
+/// Requires the macOS **Screen Recording** permission for the launching process (terminal /
+/// Claude Code). We detect that up front with `CGPreflightScreenCaptureAccess()` so we can
+/// return an actionable error instead of a silently-blank image.
+enum ScreenCapture {
+
+    struct Failure: Error, CustomStringConvertible {
+        let description: String
+    }
+
+    static let permissionHint =
+        "Screen Recording permission is required to screenshot Safari, and it isn't granted "
+        + "to the app running this driver. A system prompt may have just appeared — otherwise "
+        + "enable it manually in System Settings ▸ Privacy & Security ▸ Screen Recording "
+        + "(turn on the entry for your terminal / Claude Code), then fully quit and reopen "
+        + "that app and retry. The grant persists afterward."
+
+    // MARK: - Public
+
+    /// Capture the Safari window best matching `wantBounds` (screen rect, top-left origin), or
+    /// the largest on-screen Safari window when `wantBounds` is nil. Returns PNG bytes.
+    static func capturePNG(matchingBounds wantBounds: CGRect?) throws -> Data {
+        // Detect permission first. CGRequestScreenCaptureAccess() also surfaces the system
+        // prompt the first time, so the user gets a one-click path.
+        if !CGPreflightScreenCaptureAccess() {
+            _ = CGRequestScreenCaptureAccess()
+            throw Failure(description: permissionHint)
+        }
+        let windowID = try safariWindowID(matchingBounds: wantBounds)
+
+        let tmp = FileManager.default.temporaryDirectory
+            .appendingPathComponent("smcp-shot-\(UUID().uuidString).png")
+        defer { try? FileManager.default.removeItem(at: tmp) }
+
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+        // -x: silent (no shutter sound). -o: omit window shadow. -l: capture this window id.
+        p.arguments = ["-x", "-o", "-l", String(windowID), tmp.path]
+        let errPipe = Pipe()
+        p.standardError = errPipe
+        do {
+            try p.run()
+        } catch {
+            throw Failure(description: "Could not launch screencapture: \(error)")
+        }
+        p.waitUntilExit()
+        guard p.terminationStatus == 0 else {
+            let err =
+                String(data: errPipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8)
+                ?? ""
+            throw Failure(
+                description: "screencapture failed (status \(p.terminationStatus)): \(err)")
+        }
+        guard let data = try? Data(contentsOf: tmp), !data.isEmpty else {
+            throw Failure(description: permissionHint)
+        }
+        return data
+    }
+
+    /// Crop a PNG to `region` (viewport-pixel rect, top-left origin) and return PNG bytes.
+    /// Used by the `zoom` action. `scale` maps viewport points → image pixels (devicePixelRatio).
+    static func crop(pngData: Data, region: CGRect, scale: CGFloat) throws -> Data {
+        guard let src = NSBitmapImageRep(data: pngData), let cg = src.cgImage else {
+            throw Failure(description: "Could not decode screenshot for cropping.")
+        }
+        let r = CGRect(
+            x: region.origin.x * scale, y: region.origin.y * scale,
+            width: region.width * scale, height: region.height * scale
+        ).integral
+        let clamped = r.intersection(CGRect(x: 0, y: 0, width: cg.width, height: cg.height))
+        guard !clamped.isNull, clamped.width >= 1, clamped.height >= 1,
+            let cropped = cg.cropping(to: clamped)
+        else {
+            throw Failure(description: "Zoom region is outside the captured image.")
+        }
+        let rep = NSBitmapImageRep(cgImage: cropped)
+        guard let out = rep.representation(using: .png, properties: [:]) else {
+            throw Failure(description: "Could not re-encode cropped screenshot.")
+        }
+        return out
+    }
+
+    // MARK: - Window lookup
+
+    /// Find the on-screen Safari window's CGWindowID. Filters to normal (layer 0) windows
+    /// owned by "Safari"; when `wantBounds` is given, picks the closest match, else the largest.
+    static func safariWindowID(matchingBounds wantBounds: CGRect?) throws -> CGWindowID {
+        let opts: CGWindowListOption = [.optionOnScreenOnly, .excludeDesktopElements]
+        guard
+            let infos = CGWindowListCopyWindowInfo(opts, kCGNullWindowID) as? [[String: Any]]
+        else {
+            throw Failure(description: "Could not enumerate windows (CGWindowList returned nil).")
+        }
+        let candidates = infos.filter {
+            ($0[kCGWindowOwnerName as String] as? String) == "Safari"
+                && (($0[kCGWindowLayer as String] as? Int) ?? -1) == 0
+        }
+        guard !candidates.isEmpty else {
+            throw Failure(
+                description:
+                    "No on-screen Safari window found. Make sure Safari is open and not minimized.")
+        }
+        let chosen: [String: Any]
+        if let want = wantBounds {
+            chosen =
+                candidates.min {
+                    centerDistance(boundsOf($0), want) < centerDistance(boundsOf($1), want)
+                } ?? candidates[0]
+        } else {
+            chosen = candidates.max { area(boundsOf($0)) < area(boundsOf($1)) } ?? candidates[0]
+        }
+        guard let id = chosen[kCGWindowNumber as String] as? CGWindowID else {
+            throw Failure(description: "Safari window had no window number.")
+        }
+        return id
+    }
+
+    // MARK: - Geometry helpers
+
+    private static func boundsOf(_ info: [String: Any]) -> CGRect {
+        guard let dict = info[kCGWindowBounds as String] as? NSDictionary,
+            let r = CGRect(dictionaryRepresentation: dict)
+        else { return .zero }
+        return r
+    }
+    private static func area(_ r: CGRect) -> CGFloat { r.width * r.height }
+    private static func centerDistance(_ a: CGRect, _ b: CGRect) -> CGFloat {
+        let dx = a.midX - b.midX
+        let dy = a.midY - b.midY
+        // Add a size term so two windows sharing a center but differing in size disambiguate.
+        let ds = abs(a.width - b.width) + abs(a.height - b.height)
+        return (dx * dx + dy * dy).squareRoot() + ds
+    }
+}

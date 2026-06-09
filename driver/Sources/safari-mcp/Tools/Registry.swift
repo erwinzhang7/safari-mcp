@@ -214,23 +214,64 @@ enum Tools {
                 return .text(result.isEmpty ? "(no result / undefined)" : result)
             })
 
+        // safari_screenshot --------------------------------------------------
+        r.register(
+            ToolSpec(
+                name: "safari_screenshot",
+                description:
+                    "Capture a PNG screenshot of a Safari window's rendered pixels and return it "
+                    + "as an image. Requires the macOS Screen Recording permission for the app "
+                    + "running this driver the first time (a prompt appears; grant it and retry).",
+                inputSchema: [
+                    "type": "object",
+                    "properties": [
+                        "tabId": tabIdProp,
+                        "bringToFront": [
+                            "type": "boolean",
+                            "description":
+                                "Raise the target tab's window before capturing (default false).",
+                        ],
+                    ],
+                ]
+            ) { args in
+                let a = Args(args)
+                let tabId = a.int("tabId")
+                let raise = a.bool("bringToFront") ?? false
+                let bounds = try? safari.windowBoundsForCapture(tabId: tabId, raise: raise)
+                if raise { usleep(150_000) }  // let the compositor settle after raising
+                do {
+                    let png = try ScreenCapture.capturePNG(matchingBounds: bounds)
+                    return ToolResult(content: [
+                        .image(base64: png.base64EncodedString(), mimeType: "image/png")
+                    ])
+                } catch let e as ScreenCapture.Failure {
+                    return .failure(e.description)
+                }
+            })
+
         // safari_read_console ------------------------------------------------
         r.register(
             ToolSpec(
                 name: "safari_read_console",
                 description:
                     "Return recent browser console messages captured by the Safari extension "
-                    + "(requires the extension to be connected to the bridge).",
+                    + "(requires the extension to be connected to the bridge). Optional filters "
+                    + "narrow by level/substring/time.",
                 inputSchema: [
                     "type": "object",
                     "properties": [
                         "limit": ["type": "integer", "description": "Max messages to return (default 100)."],
                         "clear": ["type": "boolean", "description": "Clear the buffer after reading (default false)."],
+                        "level": ["type": "string", "description": "Only this console level, e.g. \"error\"."],
+                        "contains": ["type": "string", "description": "Only messages whose text contains this substring (case-insensitive)."],
+                        "since": ["type": "integer", "description": "Only events with ts (epoch ms) >= this."],
                     ],
                 ]
             ) { args in
                 let a = Args(args)
-                let entries = logBuffer.consoleEntries(limit: a.int("limit") ?? 100)
+                let filter = ConsoleFilter(
+                    level: a.string("level"), contains: a.string("contains"), since: a.int("since"))
+                let entries = logBuffer.consoleEntries(limit: a.int("limit") ?? 100, filter: filter)
                 if a.bool("clear") == true { logBuffer.clearConsole() }
                 return bridgeResult(
                     entries: entries, bridge: bridge,
@@ -242,18 +283,33 @@ enum Tools {
             ToolSpec(
                 name: "safari_read_network",
                 description:
-                    "Return recent network requests captured by the Safari extension "
-                    + "(requires the extension to be connected to the bridge).",
+                    "Return recent network requests captured by the Safari extension (requires "
+                    + "the extension to be connected). Entries include method/url/status/timing "
+                    + "and, for JSON/text responses, request/response headers and bodies (bodies "
+                    + "capped ~16KB). Sensitive headers (Authorization, Cookie, …) are redacted "
+                    + "unless includeSecrets is true. Optional filters narrow the results.",
                 inputSchema: [
                     "type": "object",
                     "properties": [
                         "limit": ["type": "integer", "description": "Max requests to return (default 100)."],
                         "clear": ["type": "boolean", "description": "Clear the buffer after reading (default false)."],
+                        "urlContains": ["type": "string", "description": "Only requests whose URL contains this substring (case-insensitive)."],
+                        "status": ["type": "string", "description": "Status filter: exact (\"404\") or comparison (\">=400\", \"<500\")."],
+                        "method": ["type": "string", "description": "HTTP method, case-insensitive (e.g. POST)."],
+                        "kind": ["type": "string", "description": "\"fetch\" or \"xhr\"."],
+                        "since": ["type": "integer", "description": "Only events with ts (epoch ms) >= this."],
+                        "includeSecrets": ["type": "boolean", "description": "Show Authorization/Cookie/etc. header values instead of redacting (default false)."],
                     ],
                 ]
             ) { args in
                 let a = Args(args)
-                let entries = logBuffer.networkEntries(limit: a.int("limit") ?? 100)
+                let filter = NetworkFilter(
+                    urlContains: a.string("urlContains"), statusExpr: a.string("status"),
+                    method: a.string("method"), kind: a.string("kind"), since: a.int("since"))
+                var entries = logBuffer.networkEntries(limit: a.int("limit") ?? 100, filter: filter)
+                if a.bool("includeSecrets") != true {
+                    entries = entries.map { redactSecretHeaders($0) }
+                }
                 if a.bool("clear") == true { logBuffer.clearNetwork() }
                 return bridgeResult(
                     entries: entries, bridge: bridge,
@@ -280,6 +336,25 @@ enum Tools {
             })
 
         return r
+    }
+
+    /// Header keys whose values are redacted in read_network output unless includeSecrets.
+    private static let secretHeaderKeys: Set<String> = [
+        "authorization", "cookie", "set-cookie", "x-api-key", "proxy-authorization",
+    ]
+
+    /// Return a copy of a network entry with sensitive request/response header values masked.
+    private static func redactSecretHeaders(_ e: JSONValue) -> JSONValue {
+        guard var obj = e.objectValue else { return e }
+        for key in ["reqHeaders", "resHeaders"] {
+            guard let headers = obj[key]?.objectValue else { continue }
+            var redacted: [String: JSONValue] = [:]
+            for (k, v) in headers {
+                redacted[k] = secretHeaderKeys.contains(k.lowercased()) ? .string("<redacted>") : v
+            }
+            obj[key] = .object(redacted)
+        }
+        return .object(obj)
     }
 
     /// Encode a JSONValue to compact text, or "{}" on failure.

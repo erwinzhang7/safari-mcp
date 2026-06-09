@@ -30,7 +30,9 @@
   var connecting = false;
   var lastAttempt = 0;
   var buffer = [];
-  var MAX_BUFFER = 200;
+  // Disconnect-window buffer only. Kept small because events can now carry ~16KB bodies;
+  // it rarely fills while the background SW is alive.
+  var MAX_BUFFER = 64;
 
   function connect() {
     if (connecting || port) return;

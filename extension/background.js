@@ -15,7 +15,9 @@
   var backoff = 1000;
   var MAX_BACKOFF = 15000;
   var outbox = [];
-  var MAX_OUTBOX = 500;
+  // Lowered from 500: events can now include ~16KB request/response bodies, so we bound the
+  // queue by count to keep the (non-persistent) SW's memory in check during bridge outages.
+  var MAX_OUTBOX = 200;
 
   function connect() {
     // 0=CONNECTING, 1=OPEN, 2=CLOSING — all "busy"; don't open a second socket.

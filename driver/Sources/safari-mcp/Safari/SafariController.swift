@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 
 /// One Safari tab. `tabId` is an opaque address encoding window + tab (windowIndex*1000 +
@@ -74,6 +75,33 @@ final class SafariController {
     /// Current URL of the target document.
     func currentURL(tabId: Int? = nil) throws -> String {
         try runJavaScript("(function(){return location.href})()", tabId: tabId)
+    }
+
+    /// Screen bounds (top-left origin, points) of the window owning `tabId`, for screenshot
+    /// correlation. When `raise` is true the window is brought to the front of Safari first
+    /// (and Safari activated). nil tabId / front window returns the front window's bounds.
+    /// Returns nil if Safari can't report bounds (e.g. no windows).
+    func windowBoundsForCapture(tabId: Int?, raise: Bool) throws -> CGRect? {
+        let winClause: String
+        if let tabId, tabId >= 1000 {
+            winClause = "window \(tabId / 1000)"
+        } else {
+            winClause = "front window"
+        }
+        let raiseLines = raise ? "set index of \(winClause) to 1\n    activate\n    " : ""
+        let source = """
+        tell application "Safari"
+            \(raiseLines)set b to bounds of \(winClause)
+            set AppleScript's text item delimiters to ","
+            return b as text
+        end tell
+        """
+        let raw = try AppleScript.run(source)
+        let n = raw.split(separator: ",").compactMap {
+            Double($0.trimmingCharacters(in: .whitespaces))
+        }
+        guard n.count == 4 else { return nil }
+        return CGRect(x: n[0], y: n[1], width: n[2] - n[0], height: n[3] - n[1])
     }
 
     // MARK: - Internals
