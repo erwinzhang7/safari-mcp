@@ -3,7 +3,7 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Claude for this site</title>
+    <title>Safari MCP</title>
     <style>
       :root {
         --bg: #1c1b22;
@@ -11,97 +11,79 @@
         --ink: #ece9f1;
         --muted: #9d99ab;
         --accent: #7c5cff;
-        --user: #34323d;
+        --ok: #45c46a;
+        --off: #6b6677;
+        --warn: #e0a64b;
         --line: #38363f;
       }
       * { box-sizing: border-box; }
       html, body { margin: 0; }
       body {
-        width: 390px; height: 540px; display: flex; flex-direction: column;
-        background: var(--bg); color: var(--ink);
+        width: 320px; background: var(--bg); color: var(--ink);
         font: 13px/1.5 -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif;
       }
       header {
         display: flex; align-items: center; gap: 8px;
-        padding: 10px 12px; border-bottom: 1px solid var(--line);
+        padding: 12px 14px; border-bottom: 1px solid var(--line);
       }
-      header .dot { width: 9px; height: 9px; border-radius: 50%; background: #6b6677; }
-      header .dot.on { background: #45c46a; }
       header h1 { font-size: 13px; font-weight: 600; margin: 0; flex: 1; }
-      header button.icon {
-        background: none; border: none; color: var(--muted); cursor: pointer;
-        font-size: 15px; padding: 2px 6px; border-radius: 6px;
-      }
-      header button.icon:hover { background: var(--panel); color: var(--ink); }
+      header .badge { font-size: 10px; color: var(--muted); }
 
-      #settings {
-        display: none; padding: 12px; border-bottom: 1px solid var(--line);
-        background: var(--panel); gap: 8px; flex-direction: column;
-      }
-      #settings.open { display: flex; }
-      #settings label { font-size: 11px; color: var(--muted); }
-      #settings input, #settings select {
-        width: 100%; padding: 7px 8px; border-radius: 7px; border: 1px solid var(--line);
-        background: var(--bg); color: var(--ink); font-size: 12px;
-      }
-      .row { display: flex; align-items: center; gap: 8px; }
-      .row input[type="checkbox"] { width: auto; }
+      .section { padding: 12px 14px; border-bottom: 1px solid var(--line); }
+      .section:last-child { border-bottom: none; }
 
-      #log { flex: 1; overflow-y: auto; padding: 12px; display: flex; flex-direction: column; gap: 10px; }
-      .msg { padding: 8px 10px; border-radius: 10px; white-space: pre-wrap; word-wrap: break-word; }
-      .msg.user { background: var(--user); align-self: flex-end; max-width: 85%; }
-      .msg.assistant { background: var(--panel); align-self: flex-start; max-width: 92%; }
-      .msg.system { color: var(--muted); font-size: 11px; align-self: center; text-align: center; background: none; }
-      .msg.error { color: #ff8585; background: #3a2630; align-self: stretch; }
+      .row { display: flex; align-items: center; gap: 9px; padding: 4px 0; }
+      .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--off); flex: none; }
+      .dot.ok { background: var(--ok); }
+      .dot.warn { background: var(--warn); }
+      .label { flex: 1; }
+      .label .sub { display: block; color: var(--muted); font-size: 11px; }
+      .val { color: var(--muted); font-variant-numeric: tabular-nums; }
 
-      footer { border-top: 1px solid var(--line); padding: 8px; }
-      .composer { display: flex; gap: 6px; align-items: flex-end; }
-      textarea#input {
-        flex: 1; resize: none; max-height: 120px; min-height: 38px;
-        padding: 9px 10px; border-radius: 9px; border: 1px solid var(--line);
-        background: var(--panel); color: var(--ink); font: inherit;
+      .stats { display: flex; gap: 10px; margin-top: 6px; }
+      .stat {
+        flex: 1; background: var(--panel); border: 1px solid var(--line);
+        border-radius: 9px; padding: 9px 10px; text-align: center;
       }
-      button#send {
-        border: none; border-radius: 9px; padding: 0 14px; height: 38px;
-        background: var(--accent); color: white; font-weight: 600; cursor: pointer;
-      }
-      button#send:disabled { opacity: 0.5; cursor: default; }
-      .opts { display: flex; align-items: center; gap: 10px; padding: 4px 2px 6px; color: var(--muted); font-size: 11px; }
-      .opts label { display: flex; align-items: center; gap: 5px; cursor: pointer; }
+      .stat .n { font-size: 18px; font-weight: 600; font-variant-numeric: tabular-nums; }
+      .stat .k { font-size: 10px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
+
+      .hint { color: var(--muted); font-size: 11px; margin-top: 8px; }
+      .hint b { color: var(--ink); font-weight: 600; }
+      code { background: var(--panel); border-radius: 4px; padding: 1px 5px; font-size: 11px; }
     </style>
   </head>
   <body>
     <header>
-      <span class="dot" id="bridgeDot" title="bridge status"></span>
-      <h1 id="siteTitle">Claude for this site</h1>
-      <button class="icon" id="clearBtn" title="Clear conversation">⌫</button>
-      <button class="icon" id="settingsBtn" title="Settings">⚙</button>
+      <h1>Safari MCP</h1>
+      <span class="badge" id="ver"></span>
     </header>
 
-    <div id="settings">
-      <label for="apiKey">Anthropic API key (stored locally, in this extension only)</label>
-      <input id="apiKey" type="password" placeholder="sk-ant-..." autocomplete="off" />
-      <label for="model">Model</label>
-      <select id="model">
-        <option value="claude-sonnet-4-6">Claude Sonnet 4.6 (fast)</option>
-        <option value="claude-opus-4-8">Claude Opus 4.8 (most capable)</option>
-        <option value="claude-haiku-4-5-20251001">Claude Haiku 4.5 (cheapest)</option>
-      </select>
-      <button class="icon" id="saveSettings" style="align-self:flex-start;border:1px solid var(--line);padding:6px 10px;border-radius:7px;">Save</button>
+    <div class="section">
+      <div class="row">
+        <span class="dot" id="bridgeDot"></span>
+        <span class="label">
+          Driver bridge
+          <span class="sub" id="bridgeSub">checking…</span>
+        </span>
+        <span class="val" id="bridgeVal"></span>
+      </div>
+      <div class="row">
+        <span class="dot" id="captureDot"></span>
+        <span class="label">
+          Capture on this site
+          <span class="sub" id="siteSub">—</span>
+        </span>
+      </div>
     </div>
 
-    <div id="log"></div>
-
-    <footer>
-      <div class="opts">
-        <label><input type="checkbox" id="includePage" checked /> include page text</label>
-        <label><input type="checkbox" id="includeConsole" /> include console errors</label>
+    <div class="section">
+      <div class="stats">
+        <div class="stat"><div class="n" id="consoleN">0</div><div class="k">console</div></div>
+        <div class="stat"><div class="n" id="networkN">0</div><div class="k">network</div></div>
       </div>
-      <div class="composer">
-        <textarea id="input" placeholder="Ask about this page…" rows="1"></textarea>
-        <button id="send">Send</button>
-      </div>
-    </footer>
+      <div class="hint" id="hint"></div>
+    </div>
 
     <script src="popup.js"></script>
   </body>

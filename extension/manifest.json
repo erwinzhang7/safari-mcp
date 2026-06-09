@@ -2,14 +2,14 @@
   "manifest_version": 3,
   "name": "Safari MCP",
   "version": "0.1.0",
-  "description": "In-browser Claude for the current site, plus console/network capture streamed to the native Safari-MCP driver.",
+  "description": "Captures console logs and network requests on sites you allow, and streams them to the native Safari-MCP driver.",
 
   "background": {
     "service_worker": "background.js",
     "scripts": ["background.js"]
   },
 
-  "permissions": ["activeTab", "scripting", "storage", "tabs"],
+  "permissions": ["activeTab", "scripting", "tabs"],
   "host_permissions": ["<all_urls>"],
 
   "content_scripts": [
@@ -30,7 +30,7 @@
 
   "action": {
     "default_popup": "popup.html",
-    "default_title": "Claude for this site",
+    "default_title": "Safari MCP — capture status",
     "default_icon": {
       "16": "icons/icon-16.png",
       "32": "icons/icon-32.png",

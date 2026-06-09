@@ -8,25 +8,26 @@ Two complementary halves:
   drives Safari via AppleScript (`do JavaScript`), so **Claude Code** can navigate, read,
   click, type, run JS, and read console/network across pages. Zero dependencies: hand-rolled
   JSON-RPC, no SDK, no `ws`, no `zod`, no Node.
-- **Safari extension** (`extension/`) — a vanilla-JS MV3 extension that (1) captures the
-  current site's **console + network** and streams it to the driver over a loopback
-  WebSocket, and (2) gives you an **in-browser Claude** popup scoped to one site (talks to
-  the Anthropic API directly; your key stays in the extension).
+- **Safari extension** (`extension/`) — a vanilla-JS MV3 extension whose only job is to
+  capture the current site's **console + network** and stream it to the driver over a
+  loopback WebSocket. Its popup is a small **status panel** (bridge health, capture state,
+  event counts) — no API key, no embedded chat, no Anthropic API. All the reasoning happens
+  in Claude Code via the driver.
 
 ```
 Claude Code ──stdio(MCP)──▶ safari-mcp (Swift) ──AppleScript──▶ Safari ──▶ pages
                                   ▲
                                   │ ws://127.0.0.1:8787 (console/network telemetry)
                                   │
-                       Safari extension (MV3) ──▶ in-browser Claude popup (one site)
+                       Safari extension (MV3) ──▶ status popup (capture health)
 ```
 
 ## Why this shape
 
 Safari's extension model is hostile to silent automation (per-site prompts, sandbox,
 unsigned-resets). So the **heavy lifting is native** (AppleScript + the driver), which needs
-only a one-time Automation grant — and the **extension stays small**, doing the two things
-native automation can't easily do: capture console/network, and host an in-page Claude.
+only a one-time Automation grant — and the **extension stays tiny**, doing the one thing
+native automation can't easily do: capture console/network from inside the page.
 See `RESEARCH.md` for the verified platform constraints and `PLAN.md` for the design.
 
 ## Repo layout
@@ -63,7 +64,7 @@ open app/SafariMCP/SafariMCP.xcodeproj
 
 In Xcode: set a signing identity on both targets → Product ▸ Run → enable in
 Safari ▸ Settings ▸ Extensions → on a site, **Always Allow on This Website**.
-For the in-browser Claude popup, open it and paste your Anthropic API key (⚙).
+The popup then shows capture status for that site; no API key or sign-in needed.
 
 ## MCP tools (driver)
 
@@ -106,8 +107,8 @@ TCC / Safari runtime and need you:
    `ws://127.0.0.1:8787` (watch `safari_bridge_status`). If it doesn't connect, the suspect
    is ATS/sandbox around the loopback WebSocket (see Known risks).
 3. **Per-site permission** — "Always Allow on This Website"; nothing automates this.
-4. **In-browser Claude popup** — paste API key, confirm a round-trip to the Anthropic API
-   (browser CORS uses the direct-access header; if blocked, see Known risks).
+4. **Status popup** — open it on an allowed site and confirm it shows the bridge as
+   connected and capture as active, with console/network counts ticking up.
 
 ## Known risks / open questions
 

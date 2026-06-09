@@ -6,9 +6,10 @@
   if (window.__smcpInjected) return;
   window.__smcpInjected = true;
 
-  // Recent errors are also kept on window for the popup to read synchronously (the
-  // popup uses scripting.executeScript in the MAIN world to fetch these).
+  // Recent errors + running counts are kept on window for the popup to read synchronously
+  // (the popup uses scripting.executeScript in the MAIN world to fetch these).
   window.__smcpErrors = window.__smcpErrors || [];
+  window.__smcpStats = window.__smcpStats || { console: 0, network: 0 };
   var recordError = function (text) {
     try {
       window.__smcpErrors.push(text);
@@ -18,7 +19,12 @@
 
   var emit = function (ev) {
     try {
-      if (ev.type === "console" && ev.level === "error") recordError(ev.text);
+      if (ev.type === "console") {
+        window.__smcpStats.console++;
+        if (ev.level === "error") recordError(ev.text);
+      } else if (ev.type === "network") {
+        window.__smcpStats.network++;
+      }
       window.postMessage({ __smcp: true, payload: ev }, "*");
     } catch (e) {}
   };
