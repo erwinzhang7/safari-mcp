@@ -51,6 +51,19 @@
       .hint { color: var(--muted); font-size: 11px; margin-top: 8px; }
       .hint b { color: var(--ink); font-weight: 600; }
       code { background: var(--panel); border-radius: 4px; padding: 1px 5px; font-size: 11px; }
+
+      .btn {
+        border: 1px solid var(--line); background: var(--panel); color: var(--ink);
+        border-radius: 7px; padding: 5px 11px; font: inherit; font-size: 12px; cursor: pointer;
+      }
+      .btn.allow { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
+      .btn.revoke { color: #ff8585; }
+      .btn:hover { filter: brightness(1.1); }
+      .seclabel { font-size: 10px; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; margin-bottom: 6px; }
+      .allowItem { display: flex; align-items: center; gap: 8px; padding: 4px 0; }
+      .allowItem .o { flex: 1; font-size: 11px; word-break: break-all; }
+      .allowItem button { background: none; border: none; color: #ff8585; cursor: pointer; font-size: 11px; padding: 2px 4px; }
+      .empty { color: var(--muted); font-size: 11px; }
     </style>
   </head>
   <body>
@@ -83,6 +96,19 @@
         <div class="stat"><div class="n" id="networkN">0</div><div class="k">network</div></div>
       </div>
       <div class="hint" id="hint"></div>
+    </div>
+
+    <div class="section">
+      <div class="seclabel">Site permission</div>
+      <div class="row" style="padding:0">
+        <span class="label" style="font-size:12px">
+          <span id="permSite">this site</span>
+          <span class="sub" id="permState">—</span>
+        </span>
+        <button class="btn" id="permBtn">Allow</button>
+      </div>
+      <div class="seclabel" style="margin-top:12px">Allowed sites</div>
+      <div id="allowList"><div class="empty">None yet.</div></div>
     </div>
 
     <script src="popup.js"></script>

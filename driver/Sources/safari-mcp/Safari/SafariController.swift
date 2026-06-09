@@ -104,6 +104,12 @@ final class SafariController {
         return CGRect(x: n[0], y: n[1], width: n[2] - n[0], height: n[3] - n[1])
     }
 
+    /// Current URL of a tab via AppleScript (`URL of tab`) — no page JS, so it can be used to
+    /// resolve a tab's origin for permission checks without tripping the gate it guards.
+    func tabURL(tabId: Int?) throws -> String {
+        try AppleScript.run("tell application \"Safari\" to return (URL of \(tabClause(tabId)) as text)")
+    }
+
     /// Make `tabId`'s tab the active tab of its window WITHOUT raising the window — so a
     /// background tab can be screenshotted while the user stays in another app/window. No-op
     /// for nil tabId (already the front window's active tab).

@@ -5,10 +5,31 @@ import Foundation
 /// natively via AppleScript + injected JS — no extension, no bridge required.
 enum Tools {
 
-    static func makeRegistry(safari: SafariController, logBuffer: LogBuffer, bridge: BridgeServer)
-        -> ToolRegistry
-    {
+    static func makeRegistry(
+        safari: SafariController, logBuffer: LogBuffer, bridge: BridgeServer,
+        permissions: Permissions
+    ) -> ToolRegistry {
         let r = ToolRegistry()
+
+        // Per-site action gate. Tools that act on a page or run JS call this first; it resolves
+        // the target tab's origin and, if not yet allowed, pops a native Allow/Deny dialog (the
+        // ONLY way to grant from here — Claude can't self-authorize). Read-only tools skip it.
+        // Non-web schemes (about:, data:, …) and unresolvable origins are not gated.
+        let requireAuth: (Args) throws -> Void = { a in
+            let tabId = a.int("tabId")
+            guard let url = try? safari.tabURL(tabId: tabId),
+                let origin = Permissions.origin(of: url)
+            else { return }
+            if permissions.isAllowed(origin) { return }
+            if Self.promptGrant(origin: origin) {
+                permissions.grant(origin)
+                return
+            }
+            throw ToolError(
+                "Not authorized to act on \(origin) — the permission prompt was denied or "
+                + "dismissed. Read-only tools (screenshot, read_page, read_console/network, etc.) "
+                + "still work; ask the user to Allow this site (or grant it in the extension popup).")
+        }
 
         // Optional integer tabId targets `tab N of front window` (1-based, from list_tabs);
         // omit it to act on the frontmost document.
@@ -51,6 +72,7 @@ enum Tools {
                 ]
             ) { args in
                 let a = Args(args)
+                try requireAuth(a)
                 let url = try a.requiredString("url")
                 let final = try safari.navigate(to: url, tabId: a.int("tabId"))
                 return .text("Navigated to \(final)")
@@ -148,6 +170,7 @@ enum Tools {
                 ]
             ) { args in
                 let a = Args(args)
+                try requireAuth(a)
                 try requireLocator(a)
                 let json = try safari.runJavaScript(
                     SafariJS.click(ref: a.string("ref"), selector: a.string("selector"), text: a.string("text")),
@@ -176,6 +199,7 @@ enum Tools {
                 ]
             ) { args in
                 let a = Args(args)
+                try requireAuth(a)
                 let value = try a.requiredString("text")
                 guard a.string("ref") != nil || a.string("selector") != nil || a.string("locatorText") != nil
                 else {
@@ -207,6 +231,7 @@ enum Tools {
                 ]
             ) { args in
                 let a = Args(args)
+                try requireAuth(a)
                 let code = try a.requiredString("code")
                 // Wrap in an IIFE so the caller's `return` works. Safari's `do JavaScript`
                 // evaluates like eval(), where a top-level `return` is a syntax error.
@@ -272,7 +297,9 @@ enum Tools {
                 description: "Close a tab (default: the current tab of the front window).",
                 inputSchema: ["type": "object", "properties": ["tabId": tabIdProp]]
             ) { args in
-                .text(try safari.closeTab(tabId: Args(args).int("tabId")))
+                let a = Args(args)
+                try requireAuth(a)
+                return .text(try safari.closeTab(tabId: a.int("tabId")))
             })
 
         // safari_activate_tab ------------------------------------------------
@@ -294,7 +321,9 @@ enum Tools {
                 description: "Reload the page in a tab.",
                 inputSchema: ["type": "object", "properties": ["tabId": tabIdProp]]
             ) { args in
-                _ = try safari.runJavaScript("location.reload()", tabId: Args(args).int("tabId"))
+                let a = Args(args)
+                try requireAuth(a)
+                _ = try safari.runJavaScript("location.reload()", tabId: a.int("tabId"))
                 return .text("Reloaded.")
             })
 
@@ -305,7 +334,9 @@ enum Tools {
                 description: "Go back one entry in the tab's history.",
                 inputSchema: ["type": "object", "properties": ["tabId": tabIdProp]]
             ) { args in
-                _ = try safari.runJavaScript("history.back()", tabId: Args(args).int("tabId"))
+                let a = Args(args)
+                try requireAuth(a)
+                _ = try safari.runJavaScript("history.back()", tabId: a.int("tabId"))
                 return .text("Went back.")
             })
         r.register(
@@ -314,7 +345,9 @@ enum Tools {
                 description: "Go forward one entry in the tab's history.",
                 inputSchema: ["type": "object", "properties": ["tabId": tabIdProp]]
             ) { args in
-                _ = try safari.runJavaScript("history.forward()", tabId: Args(args).int("tabId"))
+                let a = Args(args)
+                try requireAuth(a)
+                _ = try safari.runJavaScript("history.forward()", tabId: a.int("tabId"))
                 return .text("Went forward.")
             })
 
@@ -364,6 +397,7 @@ enum Tools {
                 ]
             ) { args in
                 let a = Args(args)
+                try requireAuth(a)
                 let json = try safari.runJavaScript(
                     SafariJS.scroll(
                         ref: a.string("ref"), selector: a.string("selector"),
@@ -392,6 +426,7 @@ enum Tools {
                 ]
             ) { args in
                 let a = Args(args)
+                try requireAuth(a)
                 let value = try a.requiredString("value")
                 guard a.string("ref") != nil || a.string("selector") != nil else {
                     throw ToolError("Provide a ref or selector to locate the control.")
@@ -455,6 +490,7 @@ enum Tools {
                 let a = Args(args)
                 let area = try a.requiredString("area")
                 let action = try a.requiredString("action")
+                if ["set", "remove", "clear"].contains(action) { try requireAuth(a) }
                 let json = try safari.runJavaScript(
                     SafariJS.storage(area: area, action: action, key: a.string("key"), value: a.string("value")),
                     tabId: a.int("tabId"))
@@ -594,6 +630,8 @@ enum Tools {
                 }
                 let buttonInt = action == "right_click" ? 2 : 0
                 let clicks = action == "double_click" ? 2 : action == "triple_click" ? 3 : 1
+                // Gate the acting sub-actions; screenshot/zoom/wait are read-only.
+                if !["screenshot", "zoom", "wait"].contains(action) { try requireAuth(a) }
 
                 do {
                     switch action {
@@ -807,6 +845,40 @@ enum Tools {
                 return .text(jsonText(status))
             })
 
+        // safari_permissions -------------------------------------------------
+        r.register(
+            ToolSpec(
+                name: "safari_permissions",
+                description:
+                    "List or revoke per-site action permissions. Actions and run_js are gated by "
+                    + "an origin allowlist; granting only happens via the user (the Allow dialog "
+                    + "shown when Claude first acts on a site, or the extension popup). This tool "
+                    + "can 'list' the allowed origins or 'revoke' one — it cannot grant.",
+                inputSchema: [
+                    "type": "object",
+                    "properties": [
+                        "action": [
+                            "type": "string", "enum": ["list", "revoke"],
+                            "description": "list allowed origins, or revoke one.",
+                        ],
+                        "origin": ["type": "string", "description": "Origin to revoke (e.g. https://example.com)."],
+                    ],
+                    "required": ["action"],
+                ]
+            ) { args in
+                let a = Args(args)
+                switch try a.requiredString("action") {
+                case "list":
+                    return .text(jsonText(["allowed": .array(permissions.all().map { .string($0) })]))
+                case "revoke":
+                    let o = try a.requiredString("origin")
+                    permissions.revoke(o)
+                    return .text("Revoked \(o).")
+                default:
+                    throw ToolError("action must be 'list' or 'revoke'.")
+                }
+            })
+
         return r
     }
 
@@ -852,6 +924,23 @@ enum Tools {
         guard a.string("ref") != nil || a.string("selector") != nil || a.string("text") != nil else {
             throw ToolError("Provide one of: ref, selector, or text to locate the element.")
         }
+    }
+
+    /// Pop a native Allow/Deny dialog (via Safari) asking the user to authorize actions on an
+    /// origin. Returns true only if the user explicitly clicks Allow. Times out → false.
+    private static func promptGrant(origin: String) -> Bool {
+        let msg =
+            "Allow Claude to act on \(origin)?\n\nThis lets the Safari-MCP driver click, type, "
+            + "and run scripts on this site. You can revoke it anytime in the extension popup."
+        let source = """
+        tell application "Safari"
+            activate
+            set r to display dialog "\(AppleScript.escape(msg))" with title "Safari MCP — Permission" buttons {"Deny", "Allow"} default button "Allow" cancel button "Deny" giving up after 120
+            return button returned of r
+        end tell
+        """
+        let result = try? AppleScript.run(source)
+        return result == "Allow"
     }
 
     /// Parse a "cmd+shift" style modifier string into CGEventFlags for click/drag.

@@ -18,7 +18,40 @@
     consoleN: document.getElementById("consoleN"),
     networkN: document.getElementById("networkN"),
     hint: document.getElementById("hint"),
+    permSite: document.getElementById("permSite"),
+    permState: document.getElementById("permState"),
+    permBtn: document.getElementById("permBtn"),
+    allowList: document.getElementById("allowList"),
   };
+
+  var curOrigin = "";
+
+  function renderPerms(origins) {
+    var allowed = origins.indexOf(curOrigin) >= 0;
+    els.permState.textContent = curOrigin ? (allowed ? "allowed" : "not allowed") : "";
+    els.permBtn.textContent = allowed ? "Revoke" : "Allow";
+    els.permBtn.className = "btn " + (allowed ? "revoke" : "allow");
+    els.permBtn.disabled = !curOrigin;
+    // Allowed-sites list with per-row revoke.
+    els.allowList.innerHTML = "";
+    if (!origins.length) {
+      els.allowList.innerHTML = '<div class="empty">None yet.</div>';
+    } else {
+      origins.forEach(function (o) {
+        var row = document.createElement("div"); row.className = "allowItem";
+        var s = document.createElement("span"); s.className = "o"; s.textContent = o;
+        var b = document.createElement("button"); b.textContent = "revoke";
+        b.addEventListener("click", function () { api.runtime.sendMessage({ smcp: "revoke", origin: o }); });
+        row.appendChild(s); row.appendChild(b); els.allowList.appendChild(row);
+      });
+    }
+  }
+
+  function refreshPerms() {
+    api.runtime.sendMessage({ smcp: "getAllowed" }, function (resp) {
+      renderPerms((resp && resp.origins) || []);
+    });
+  }
 
   function getActiveTab() {
     return new Promise(function (res) {
@@ -94,8 +127,23 @@
 
     var tab = await getActiveTab();
     var host = "";
-    if (tab && tab.url) { try { host = new URL(tab.url).host; } catch (e) {} }
+    if (tab && tab.url) {
+      try { host = new URL(tab.url).host; curOrigin = new URL(tab.url).origin; } catch (e) {}
+    }
     view.host = host;
+
+    // Site-permission UI.
+    els.permSite.textContent = host || "this site";
+    els.permBtn.addEventListener("click", function () {
+      if (!curOrigin) return;
+      var allowing = els.permBtn.textContent === "Allow";
+      api.runtime.sendMessage({ smcp: allowing ? "grant" : "revoke", origin: curOrigin });
+    });
+    // Live updates when the driver pushes a new allowlist.
+    api.runtime.onMessage.addListener(function (m) {
+      if (m && m.smcp === "allowlist") renderPerms(m.origins || []);
+    });
+    refreshPerms();
 
     probeBridge(); // async — updates the bridge row + hint when it resolves
 

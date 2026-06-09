@@ -15,7 +15,12 @@ func bridgePort() -> UInt16 {
 
 let safari = SafariController()
 let logBuffer = LogBuffer()
-let bridge = BridgeServer(port: bridgePort(), logBuffer: logBuffer)
+let permissions = Permissions()
+let bridge = BridgeServer(port: bridgePort(), logBuffer: logBuffer, permissions: permissions)
+// When the allowlist changes (grant dialog, popup, revoke), push it to the extension.
+permissions.onChange = { origins in
+    bridge.broadcast(["type": .string("allowlist"), "origins": .array(origins.map { .string($0) })])
+}
 
 do {
     try bridge.start()
@@ -26,6 +31,7 @@ do {
     log("bridge failed to start: \(String(describing: error)) — console/network tools disabled")
 }
 
-let registry = Tools.makeRegistry(safari: safari, logBuffer: logBuffer, bridge: bridge)
+let registry = Tools.makeRegistry(
+    safari: safari, logBuffer: logBuffer, bridge: bridge, permissions: permissions)
 let server = MCPServer(name: "safari-mcp", version: "0.1.0", registry: registry)
 server.run()

@@ -61,7 +61,8 @@ expected = {"safari_list_tabs", "safari_navigate", "safari_get_page_text", "safa
             "safari_new_tab", "safari_close_tab", "safari_activate_tab", "safari_reload",
             "safari_back", "safari_forward", "safari_resize_window", "safari_scroll",
             "safari_set_value", "safari_inspect", "safari_storage", "safari_wait_for",
-            "safari_computer", "safari_read_console", "safari_read_network", "safari_bridge_status"}
+            "safari_computer", "safari_read_console", "safari_read_network", "safari_bridge_status",
+            "safari_permissions"}
 check(f"tools/list returns all {len(expected)} tools", set(names) == expected, str(names))
 check("every tool has an object inputSchema",
       all(t.get("inputSchema", {}).get("type") == "object" for t in tools), "")

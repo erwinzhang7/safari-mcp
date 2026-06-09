@@ -10,14 +10,21 @@ import Network
 final class BridgeServer {
     private let port: UInt16
     private let logBuffer: LogBuffer
+    private let permissions: Permissions
     private let queue = DispatchQueue(label: "smcp.bridge")
     private var listener: NWListener?
     private var connections: [ObjectIdentifier: NWConnection] = [:]
     private let connLock = NSLock()
 
-    init(port: UInt16, logBuffer: LogBuffer) {
+    init(port: UInt16, logBuffer: LogBuffer, permissions: Permissions) {
         self.port = port
         self.logBuffer = logBuffer
+        self.permissions = permissions
+    }
+
+    /// JSON message announcing the current allowlist to the extension.
+    private func allowlistMessage() -> JSONValue {
+        ["type": .string("allowlist"), "origins": .array(permissions.all().map { .string($0) })]
     }
 
     var connectionCount: Int {
@@ -64,6 +71,8 @@ final class BridgeServer {
             switch state {
             case .ready:
                 log("bridge: extension connected")
+                // Push the current allowlist so the popup reflects authoritative state.
+                self?.send(self?.allowlistMessage(), on: conn)
                 self?.receive(on: conn)
             case .failed, .cancelled:
                 self?.remove(key)
@@ -124,12 +133,26 @@ final class BridgeServer {
 
     private func ingestOne(_ value: JSONValue) {
         if let arr = value.arrayValue {
-            for v in arr { logBuffer.ingest(v) }
+            for v in arr { ingestOne(v) }
         } else if let events = value["events"]?.arrayValue {
-            for v in events { logBuffer.ingest(v) }
+            for v in events { ingestOne(v) }
+        } else if let type = value["type"]?.stringValue,
+            type == "grant" || type == "revoke"
+        {
+            // Allowlist control from the extension popup (user-initiated).
+            guard let origin = value["origin"]?.stringValue, !origin.isEmpty else { return }
+            if type == "grant" { permissions.grant(origin) } else { permissions.revoke(origin) }
         } else {
             logBuffer.ingest(value)
         }
+    }
+
+    /// Send one JSON message to a specific connection.
+    private func send(_ value: JSONValue?, on conn: NWConnection) {
+        guard let value, let data = try? value.encoded() else { return }
+        let meta = NWProtocolWebSocket.Metadata(opcode: .text)
+        let context = NWConnection.ContentContext(identifier: "send", metadata: [meta])
+        conn.send(content: data, contentContext: context, isComplete: true, completion: .idempotent)
     }
 
     // MARK: - Broadcast (reserved for driver→extension commands)
