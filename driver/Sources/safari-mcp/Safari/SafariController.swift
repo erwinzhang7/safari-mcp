@@ -104,6 +104,17 @@ final class SafariController {
         return CGRect(x: n[0], y: n[1], width: n[2] - n[0], height: n[3] - n[1])
     }
 
+    /// The window's current z-order position (1 = frontmost), used to pick the matching window
+    /// out of CGWindowList's front-to-back ordering — the only reliable discriminator when
+    /// several Safari windows are stacked at identical bounds. nil tabId → 1 (front window).
+    func windowZIndex(tabId: Int?) -> Int? {
+        let clause = (tabId != nil && tabId! >= 1000) ? "window id \(tabId! / 1000)" : "front window"
+        guard let raw = try? AppleScript.run("tell application \"Safari\" to return index of \(clause)"),
+            let i = Int(raw.trimmingCharacters(in: .whitespaces))
+        else { return nil }
+        return i
+    }
+
     /// Current URL of a tab via AppleScript (`URL of tab`) — no page JS, so it can be used to
     /// resolve a tab's origin for permission checks without tripping the gate it guards.
     func tabURL(tabId: Int?) throws -> String {

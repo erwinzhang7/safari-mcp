@@ -271,8 +271,9 @@ enum Tools {
                 let raise = a.bool("bringToFront") ?? false
                 let bounds = try? safari.windowBoundsForCapture(tabId: tabId, raise: raise)
                 if raise { usleep(150_000) }  // let the compositor settle after raising
+                let zIdx = raise ? 1 : safari.windowZIndex(tabId: tabId)
                 do {
-                    let png = try ScreenCapture.capturePNG(matchingBounds: bounds)
+                    let png = try ScreenCapture.capturePNG(zIndex: zIdx, matchingBounds: bounds)
                     return ToolResult(content: [
                         .image(base64: png.base64EncodedString(), mimeType: "image/png")
                     ])
@@ -619,7 +620,8 @@ enum Tools {
                 func viewportShot() throws -> Data {
                     try? safari.activateTabInWindowNoRaise(tabId: tabId)
                     let bounds = try? safari.windowBoundsForCapture(tabId: tabId, raise: false)
-                    let png = try ScreenCapture.capturePNG(matchingBounds: bounds)
+                    let png = try ScreenCapture.capturePNG(
+                        zIndex: safari.windowZIndex(tabId: tabId), matchingBounds: bounds)
                     if let vp = safari.viewportSize(tabId: tabId),
                         let cropped = try? ScreenCapture.cropToViewport(
                             pngData: png, innerW: vp.w, innerH: vp.h)

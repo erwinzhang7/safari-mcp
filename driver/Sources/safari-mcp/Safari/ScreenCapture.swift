@@ -24,16 +24,17 @@ enum ScreenCapture {
 
     // MARK: - Public
 
-    /// Capture the Safari window best matching `wantBounds` (screen rect, top-left origin), or
-    /// the largest on-screen Safari window when `wantBounds` is nil. Returns PNG bytes.
-    static func capturePNG(matchingBounds wantBounds: CGRect?) throws -> Data {
+    /// Capture a Safari window's pixels. `zIndex` (1 = frontmost) selects the window from
+    /// CGWindowList's front-to-back order — reliable even when windows are stacked at identical
+    /// bounds; `wantBounds` is a fallback discriminator. Returns PNG bytes.
+    static func capturePNG(zIndex: Int? = nil, matchingBounds wantBounds: CGRect?) throws -> Data {
         // Detect permission first. CGRequestScreenCaptureAccess() also surfaces the system
         // prompt the first time, so the user gets a one-click path.
         if !CGPreflightScreenCaptureAccess() {
             _ = CGRequestScreenCaptureAccess()
             throw Failure(description: permissionHint)
         }
-        let windowID = try safariWindowID(matchingBounds: wantBounds)
+        let windowID = try safariWindowID(zIndex: zIndex, matchingBounds: wantBounds)
 
         let tmp = FileManager.default.temporaryDirectory
             .appendingPathComponent("smcp-shot-\(UUID().uuidString).png")
@@ -121,15 +122,19 @@ enum ScreenCapture {
 
     // MARK: - Window lookup
 
-    /// Find the on-screen Safari window's CGWindowID. Filters to normal (layer 0) windows
-    /// owned by "Safari"; when `wantBounds` is given, picks the closest match, else the largest.
-    static func safariWindowID(matchingBounds wantBounds: CGRect?) throws -> CGWindowID {
+    /// Find the on-screen Safari window's CGWindowID. Filters to normal (layer 0) windows owned
+    /// by "Safari", kept in CGWindowList's front-to-back order. `zIndex` (1 = frontmost, matching
+    /// AppleScript's window index) is the primary selector; `wantBounds` is a fallback.
+    static func safariWindowID(zIndex: Int? = nil, matchingBounds wantBounds: CGRect?) throws
+        -> CGWindowID
+    {
         let opts: CGWindowListOption = [.optionOnScreenOnly, .excludeDesktopElements]
         guard
             let infos = CGWindowListCopyWindowInfo(opts, kCGNullWindowID) as? [[String: Any]]
         else {
             throw Failure(description: "Could not enumerate windows (CGWindowList returned nil).")
         }
+        // Preserves z-order (front to back), same order as AppleScript window indices.
         let candidates = infos.filter {
             ($0[kCGWindowOwnerName as String] as? String) == "Safari"
                 && (($0[kCGWindowLayer as String] as? Int) ?? -1) == 0
@@ -138,6 +143,12 @@ enum ScreenCapture {
             throw Failure(
                 description:
                     "No on-screen Safari window found. Make sure Safari is open and not minimized.")
+        }
+        // z-order index is the reliable discriminator for stacked windows.
+        if let z = zIndex, z >= 1, z <= candidates.count,
+            let id = candidates[z - 1][kCGWindowNumber as String] as? CGWindowID
+        {
+            return id
         }
         let chosen: [String: Any]
         if let want = wantBounds {
