@@ -104,6 +104,38 @@ final class SafariController {
         return CGRect(x: n[0], y: n[1], width: n[2] - n[0], height: n[3] - n[1])
     }
 
+    /// Make `tabId`'s tab the active tab of its window WITHOUT raising the window — so a
+    /// background tab can be screenshotted while the user stays in another app/window. No-op
+    /// for nil tabId (already the front window's active tab).
+    func activateTabInWindowNoRaise(tabId: Int?) throws {
+        guard let tabId, tabId >= 1000 else { return }
+        let w = tabId / 1000, t = tabId % 1000
+        let source = """
+        tell application "Safari" to set current tab of window \(w) to tab \(t) of window \(w)
+        """
+        _ = try? AppleScript.run(source)
+    }
+
+    /// Viewport size (CSS px) of the target document, via innerWidth/innerHeight (the values
+    /// Safari reports reliably). Returns nil if unavailable.
+    func viewportSize(tabId: Int?) -> (w: Int, h: Int)? {
+        guard let raw = try? runJavaScript("(function(){return innerWidth+','+innerHeight})()", tabId: tabId)
+        else { return nil }
+        let n = raw.split(separator: ",").compactMap { Int($0.trimmingCharacters(in: .whitespaces)) }
+        guard n.count == 2 else { return nil }
+        return (n[0], n[1])
+    }
+
+    /// Map a VIEWPORT coordinate (CSS px) to a global screen point, for real-CGEvent mode. Uses
+    /// the window's screen bounds + the chrome height derived from innerHeight (chrome at top).
+    func viewportPointToScreen(vx: Int, vy: Int, tabId: Int?) throws -> CGPoint {
+        guard let b = try windowBoundsForCapture(tabId: tabId, raise: false) else {
+            throw ToolError("Could not locate the Safari window to map coordinates.")
+        }
+        let chromeTop = (viewportSize(tabId: tabId).map { b.height - CGFloat($0.h) }) ?? 0
+        return CGPoint(x: b.minX + CGFloat(vx), y: b.minY + max(0, chromeTop) + CGFloat(vy))
+    }
+
     /// Map a pixel coordinate in a full-window screenshot to a global screen point (top-left
     /// origin, points) suitable for CGEvent. Uses the window's origin + the display backing
     /// scale (screenshots are physical px; px / scale = points offset). Independent of page zoom.

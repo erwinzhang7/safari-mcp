@@ -87,6 +87,38 @@ enum ScreenCapture {
         return out
     }
 
+    /// Crop a full-window capture to just the web viewport and downscale to CSS-pixel
+    /// resolution (innerW × innerH), so coordinates in the returned image map 1:1 to
+    /// document.elementFromPoint. Safari only reliably reports innerWidth/innerHeight, so we
+    /// derive the device scale from the image width vs innerW and assume chrome only at the top.
+    static func cropToViewport(pngData: Data, innerW: Int, innerH: Int) throws -> Data {
+        guard innerW > 0, innerH > 0, let rep = NSBitmapImageRep(data: pngData), let cg = rep.cgImage
+        else { throw Failure(description: "Could not decode capture for viewport crop.") }
+        let imgW = CGFloat(cg.width), imgH = CGFloat(cg.height)
+        let scale = imgW / CGFloat(innerW)  // device px per CSS px
+        let vpHpx = CGFloat(innerH) * scale
+        let chromeTop = max(0, imgH - vpHpx)  // toolbar+tabbar height in px
+        let cropRect = CGRect(x: 0, y: chromeTop, width: imgW, height: imgH - chromeTop).integral
+        guard let cropped = cg.cropping(to: cropRect) else {
+            throw Failure(description: "Viewport crop failed.")
+        }
+        // Downscale to CSS px so returned-image coordinates equal viewport coordinates.
+        let out = NSBitmapImageRep(
+            bitmapDataPlanes: nil, pixelsWide: innerW, pixelsHigh: innerH,
+            bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+            colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
+        out.size = NSSize(width: innerW, height: innerH)
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: out)
+        let croppedRep = NSBitmapImageRep(cgImage: cropped)
+        croppedRep.draw(in: NSRect(x: 0, y: 0, width: innerW, height: innerH))
+        NSGraphicsContext.restoreGraphicsState()
+        guard let data = out.representation(using: .png, properties: [:]) else {
+            throw Failure(description: "Could not encode viewport image.")
+        }
+        return data
+    }
+
     // MARK: - Window lookup
 
     /// Find the on-screen Safari window's CGWindowID. Filters to normal (layer 0) windows

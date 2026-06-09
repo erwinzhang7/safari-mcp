@@ -517,12 +517,14 @@ enum Tools {
             ToolSpec(
                 name: "safari_computer",
                 description:
-                    "Screenshot-driven mouse/keyboard control of Safari, like Claude-in-Chrome's "
-                    + "computer tool. Coordinates are PIXEL positions in the image returned by the "
-                    + "'screenshot' action (full Safari window). Actions: screenshot, zoom, "
-                    + "left_click, right_click, double_click, triple_click, hover, scroll, "
-                    + "left_click_drag, key, type, wait, scroll_to. Mouse/keyboard actions need "
-                    + "the macOS Accessibility permission (prompted on first use).",
+                    "Screenshot-driven control of Safari, like Claude-in-Chrome's computer tool. "
+                    + "Coordinates are VIEWPORT pixels in the image returned by the 'screenshot' "
+                    + "action. Actions: screenshot, zoom, left_click, right_click, double_click, "
+                    + "triple_click, hover, scroll, left_click_drag, key, type, wait, scroll_to. "
+                    + "By default actions are dispatched INSIDE the target tab (works in the "
+                    + "background — the tab needn't be focused — and shows a cursor/click overlay). "
+                    + "Set real:true for true OS-level input (needs the window frontmost + the "
+                    + "Accessibility permission) for sites that reject synthetic events.",
                 inputSchema: [
                     "type": "object",
                     "properties": [
@@ -537,7 +539,7 @@ enum Tools {
                         ],
                         "coordinate": [
                             "type": "array", "items": ["type": "number"],
-                            "description": "[x, y] image-pixel target for click/hover/scroll (and drag end).",
+                            "description": "[x, y] viewport-pixel target for click/hover/scroll (and drag end).",
                         ],
                         "start_coordinate": [
                             "type": "array", "items": ["type": "number"],
@@ -545,15 +547,16 @@ enum Tools {
                         ],
                         "region": [
                             "type": "array", "items": ["type": "number"],
-                            "description": "[x0,y0,x1,y1] image-pixel rect to crop for 'zoom'.",
+                            "description": "[x0,y0,x1,y1] viewport-pixel rect to crop for 'zoom'.",
                         ],
                         "text": ["type": "string", "description": "Text to type, or key combo for 'key' (e.g. \"cmd+a\", \"Enter\")."],
                         "scroll_direction": ["type": "string", "enum": ["up", "down", "left", "right"], "description": "Direction for 'scroll'."],
-                        "scroll_amount": ["type": "integer", "description": "Scroll wheel ticks (default 3)."],
+                        "scroll_amount": ["type": "integer", "description": "Scroll amount in wheel ticks (~100px each; default 3)."],
                         "modifiers": ["type": "string", "description": "Modifier keys for clicks, e.g. \"cmd\", \"shift+alt\"."],
                         "repeat": ["type": "integer", "description": "Repeat count for 'key' (default 1)."],
                         "duration": ["type": "number", "description": "Seconds to wait for 'wait' (max 10)."],
-                        "ref": ["type": "string", "description": "Element ref (from read_page/find) — for clicks (DOM click) and scroll_to."],
+                        "ref": ["type": "string", "description": "Element ref (from read_page/find) — for clicks and scroll_to (most reliable)."],
+                        "real": ["type": "boolean", "description": "Use true OS-level input via CGEvent (needs window focus + Accessibility). Default false (in-tab synthetic events)."],
                         "tabId": tabIdProp,
                     ],
                     "required": ["action"],
@@ -562,109 +565,141 @@ enum Tools {
                 let a = Args(args)
                 let action = try a.requiredString("action")
                 let tabId = a.int("tabId")
-                func coord(_ key: String) -> CGPoint? {
+                let real = a.bool("real") == true
+                let mods = a.string("modifiers")
+                func coord(_ key: String) -> (x: Int, y: Int)? {
                     guard let arr = a.raw[key]?.arrayValue, arr.count >= 2,
                         let x = arr[0].doubleValue, let y = arr[1].doubleValue
                     else { return nil }
-                    return CGPoint(x: x, y: y)
+                    return (Int(x.rounded()), Int(y.rounded()))
                 }
-                func screenshotResult() throws -> ToolResult {
+                // Capture the viewport (CSS-px) image so coordinates match elementFromPoint.
+                func viewportShot() throws -> Data {
+                    try? safari.activateTabInWindowNoRaise(tabId: tabId)
                     let bounds = try? safari.windowBoundsForCapture(tabId: tabId, raise: false)
                     let png = try ScreenCapture.capturePNG(matchingBounds: bounds)
-                    return ToolResult(content: [
-                        .image(base64: png.base64EncodedString(), mimeType: "image/png")
-                    ])
+                    if let vp = safari.viewportSize(tabId: tabId),
+                        let cropped = try? ScreenCapture.cropToViewport(
+                            pngData: png, innerW: vp.w, innerH: vp.h)
+                    { return cropped }
+                    return png
                 }
-                let flags = parseFlags(a.string("modifiers"))
+                func img(_ d: Data) -> ToolResult {
+                    ToolResult(content: [.image(base64: d.base64EncodedString(), mimeType: "image/png")])
+                }
+                // For real (CGEvent) mode: raise the window so it receives input, then map.
+                func realScreen(_ c: (x: Int, y: Int)) throws -> CGPoint {
+                    if tabId != nil { _ = try? safari.activateTab(tabId: tabId); usleep(120_000) }
+                    return try safari.viewportPointToScreen(vx: c.x, vy: c.y, tabId: tabId)
+                }
+                let buttonInt = action == "right_click" ? 2 : 0
+                let clicks = action == "double_click" ? 2 : action == "triple_click" ? 3 : 1
 
                 do {
                     switch action {
                     case "screenshot":
-                        return try screenshotResult()
+                        return img(try viewportShot())
 
                     case "zoom":
                         guard let arr = a.raw["region"]?.arrayValue, arr.count >= 4,
                             let x0 = arr[0].doubleValue, let y0 = arr[1].doubleValue,
                             let x1 = arr[2].doubleValue, let y1 = arr[3].doubleValue
                         else { throw ToolError("zoom requires region [x0,y0,x1,y1].") }
-                        let bounds = try? safari.windowBoundsForCapture(tabId: tabId, raise: false)
-                        let png = try ScreenCapture.capturePNG(matchingBounds: bounds)
+                        let vp = try viewportShot()
                         let rect = CGRect(x: x0, y: y0, width: x1 - x0, height: y1 - y0)
-                        let cropped = try ScreenCapture.crop(pngData: png, region: rect, scale: 1.0)
-                        return ToolResult(content: [
-                            .image(base64: cropped.base64EncodedString(), mimeType: "image/png")
-                        ])
+                        return img(try ScreenCapture.crop(pngData: vp, region: rect, scale: 1.0))
 
                     case "left_click", "right_click", "double_click", "triple_click":
-                        // A ref locator → reliable DOM click; otherwise CGEvent at coordinates.
                         if let ref = a.string("ref") {
-                            let json = try safari.runJavaScript(
-                                SafariJS.click(ref: ref, selector: nil, text: nil), tabId: tabId)
-                            return .text(json)
+                            return .text(try safari.runJavaScript(
+                                SafariJS.click(ref: ref, selector: nil, text: nil), tabId: tabId))
                         }
                         guard let c = coord("coordinate") else {
                             throw ToolError("\(action) requires coordinate [x,y] or a ref.")
                         }
-                        try InputControl.ensureTrusted()
-                        let p = try safari.imagePointToScreen(imageX: c.x, imageY: c.y, tabId: tabId)
-                        let button: CGMouseButton = action == "right_click" ? .right : .left
-                        let clicks = action == "double_click" ? 2 : action == "triple_click" ? 3 : 1
-                        InputControl.click(at: p, button: button, clicks: clicks, flags: flags)
-                        return .text("\(action) at image (\(Int(c.x)),\(Int(c.y))).")
+                        if real {
+                            try InputControl.ensureTrusted()
+                            let p = try realScreen(c)
+                            InputControl.click(
+                                at: p, button: buttonInt == 2 ? .right : .left, clicks: clicks,
+                                flags: parseFlags(mods))
+                            return .text("\(action) at viewport (\(c.x),\(c.y)) [real].")
+                        }
+                        return .text(try safari.runJavaScript(
+                            SafariJS.computerClick(x: c.x, y: c.y, button: buttonInt, clicks: clicks, modifiers: mods),
+                            tabId: tabId))
 
                     case "hover":
                         guard let c = coord("coordinate") else { throw ToolError("hover requires coordinate [x,y].") }
-                        try InputControl.ensureTrusted()
-                        let p = try safari.imagePointToScreen(imageX: c.x, imageY: c.y, tabId: tabId)
-                        InputControl.move(to: p)
-                        return .text("Moved to image (\(Int(c.x)),\(Int(c.y))).")
+                        if real {
+                            try InputControl.ensureTrusted()
+                            InputControl.move(to: try realScreen(c))
+                            return .text("Moved to viewport (\(c.x),\(c.y)) [real].")
+                        }
+                        return .text(try safari.runJavaScript(
+                            SafariJS.computerHover(x: c.x, y: c.y), tabId: tabId))
 
                     case "scroll":
-                        let c = coord("coordinate")
-                        let amount = a.int("scroll_amount") ?? 3
+                        let ticks = a.int("scroll_amount") ?? 3
                         let dir = a.string("scroll_direction") ?? "down"
+                        let c = coord("coordinate")
+                        if real {
+                            try InputControl.ensureTrusted()
+                            var dx = 0, dy = 0
+                            switch dir {
+                            case "down": dy = ticks; case "up": dy = -ticks
+                            case "right": dx = ticks; case "left": dx = -ticks; default: break
+                            }
+                            let p =
+                                try (c.map { try realScreen($0) })
+                                ?? (try safari.windowBoundsForCapture(tabId: tabId, raise: false)).map {
+                                    CGPoint(x: $0.midX, y: $0.midY)
+                                } ?? CGPoint(x: 400, y: 400)
+                            InputControl.scroll(at: p, dx: dx, dy: dy)
+                            return .text("Scrolled \(dir) [real].")
+                        }
+                        let px = ticks * 100  // ~100px per tick for the in-page scroll
                         var dx = 0, dy = 0
                         switch dir {
-                        case "down": dy = amount
-                        case "up": dy = -amount
-                        case "right": dx = amount
-                        case "left": dx = -amount
-                        default: break
+                        case "down": dy = px; case "up": dy = -px
+                        case "right": dx = px; case "left": dx = -px; default: break
                         }
-                        try InputControl.ensureTrusted()
-                        // Default to the window center when no point is given.
-                        let p: CGPoint
-                        if let c {
-                            p = try safari.imagePointToScreen(imageX: c.x, imageY: c.y, tabId: tabId)
-                        } else if let b = try? safari.windowBoundsForCapture(tabId: tabId, raise: false) {
-                            p = CGPoint(x: b.midX, y: b.midY)
-                        } else {
-                            throw ToolError("Could not locate the Safari window to scroll.")
-                        }
-                        InputControl.scroll(at: p, dx: dx, dy: dy)
-                        return .text("Scrolled \(dir) by \(amount).")
+                        return .text(try safari.runJavaScript(
+                            SafariJS.computerScroll(x: c?.x, y: c?.y, dx: dx, dy: dy), tabId: tabId))
 
                     case "left_click_drag":
                         guard let s = coord("start_coordinate"), let e = coord("coordinate") else {
                             throw ToolError("left_click_drag requires start_coordinate and coordinate.")
                         }
-                        try InputControl.ensureTrusted()
-                        let sp = try safari.imagePointToScreen(imageX: s.x, imageY: s.y, tabId: tabId)
-                        let ep = try safari.imagePointToScreen(imageX: e.x, imageY: e.y, tabId: tabId)
-                        InputControl.drag(from: sp, to: ep, flags: flags)
-                        return .text("Dragged from (\(Int(s.x)),\(Int(s.y))) to (\(Int(e.x)),\(Int(e.y))).")
+                        if real {
+                            try InputControl.ensureTrusted()
+                            InputControl.drag(from: try realScreen(s), to: try realScreen(e), flags: parseFlags(mods))
+                            return .text("Dragged [real].")
+                        }
+                        return .text(try safari.runJavaScript(
+                            SafariJS.computerDrag(x1: s.x, y1: s.y, x2: e.x, y2: e.y, modifiers: mods),
+                            tabId: tabId))
 
                     case "key":
                         let combo = try a.requiredString("text")
-                        try InputControl.ensureTrusted()
-                        try InputControl.pressKey(combo, repeatCount: a.int("repeat") ?? 1)
-                        return .text("Pressed \(combo).")
+                        if real {
+                            try InputControl.ensureTrusted()
+                            try InputControl.pressKey(combo, repeatCount: a.int("repeat") ?? 1)
+                            return .text("Pressed \(combo) [real].")
+                        }
+                        let n = max(1, a.int("repeat") ?? 1)
+                        var last = ""
+                        for _ in 0..<n { last = try safari.runJavaScript(SafariJS.computerKey(combo: combo), tabId: tabId) }
+                        return .text(last)
 
                     case "type":
                         let text = try a.requiredString("text")
-                        try InputControl.ensureTrusted()
-                        InputControl.typeText(text)
-                        return .text("Typed \(text.count) characters.")
+                        if real {
+                            try InputControl.ensureTrusted()
+                            InputControl.typeText(text)
+                            return .text("Typed \(text.count) characters [real].")
+                        }
+                        return .text(try safari.runJavaScript(SafariJS.computerType(text: text), tabId: tabId))
 
                     case "wait":
                         let secs = min(max(a.raw["duration"]?.doubleValue ?? 1, 0), 10)
@@ -673,10 +708,8 @@ enum Tools {
 
                     case "scroll_to":
                         guard let ref = a.string("ref") else { throw ToolError("scroll_to requires a ref.") }
-                        let json = try safari.runJavaScript(
-                            SafariJS.scroll(ref: ref, selector: nil, direction: "down", amount: 0),
-                            tabId: tabId)
-                        return .text(json)
+                        return .text(try safari.runJavaScript(
+                            SafariJS.scroll(ref: ref, selector: nil, direction: "down", amount: 0), tabId: tabId))
 
                     default:
                         throw ToolError("Unknown action '\(action)'.")

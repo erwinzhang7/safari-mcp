@@ -272,4 +272,148 @@ enum SafariJS {
         })()
         """
     }
+
+    // MARK: - Computer-use (DOM-based, background-capable)
+
+    /// Idempotent overlay: a cursor glyph that follows actions + a ripple at click points.
+    /// Re-injected each action (cheap); the guard skips re-adding after the first time.
+    private static let overlayJS = """
+        if (!window.__smcpOv) {
+          window.__smcpOv = true;
+          var st = document.createElement('style');
+          st.textContent = '@keyframes __smcpR{0%{transform:translate(-50%,-50%) scale(.25);opacity:.8}100%{transform:translate(-50%,-50%) scale(1.6);opacity:0}}';
+          (document.head || document.documentElement).appendChild(st);
+          var c = document.createElement('div'); c.id = '__smcpCur';
+          c.style.cssText = 'position:fixed;left:-100px;top:-100px;z-index:2147483647;pointer-events:none;transition:left .1s,top .1s;width:0;height:0';
+          c.innerHTML = '<svg width="22" height="22" viewBox="0 0 20 20" style="filter:drop-shadow(0 1px 2px rgba(0,0,0,.45))"><path d="M3 1l0 16 4.2-4.2 2.5 5.5 2.4-1-2.5-5.4 5.7 0z" fill="#7c5cff" stroke="#fff" stroke-width="1.2"/></svg>';
+          (document.body || document.documentElement).appendChild(c);
+          window.__smcpMove = function(x,y){ c.style.left=x+'px'; c.style.top=y+'px'; };
+          window.__smcpRip = function(x,y){ var r=document.createElement('div'); r.style.cssText='position:fixed;left:'+x+'px;top:'+y+'px;width:36px;height:36px;border-radius:50%;background:rgba(124,92,255,.5);z-index:2147483646;pointer-events:none;animation:__smcpR .5s ease-out forwards'; (document.body||document.documentElement).appendChild(r); setTimeout(function(){r.remove();},520); };
+        }
+        """
+
+    private static func modifierFields(_ modifiers: String?) -> String {
+        let m = (modifiers ?? "").lowercased()
+        let ctrl = m.contains("ctrl") || m.contains("control")
+        let shift = m.contains("shift")
+        let alt = m.contains("alt") || m.contains("opt")
+        let meta = m.contains("cmd") || m.contains("command") || m.contains("meta")
+        return "ctrlKey:\(ctrl),shiftKey:\(shift),altKey:\(alt),metaKey:\(meta)"
+    }
+
+    /// Synthetic mouse click(s) at a viewport coordinate via elementFromPoint + dispatched events.
+    static func computerClick(x: Int, y: Int, button: Int, clicks: Int, modifiers: String?) -> String {
+        """
+        (function(){
+          \(overlayJS)
+          var x=\(x), y=\(y); window.__smcpMove(x,y); window.__smcpRip(x,y);
+          var el = document.elementFromPoint(x,y);
+          if (!el) return JSON.stringify({ ok:false, error:'no element at ('+x+','+y+')' });
+          var o = { bubbles:true, cancelable:true, composed:true, view:window, clientX:x, clientY:y, button:\(button), \(modifierFields(modifiers)) };
+          function fire(t){ try { el.dispatchEvent(t.charAt(0)==='p' ? new PointerEvent(t,o) : new MouseEvent(t,o)); } catch(e){ try{ el.dispatchEvent(new MouseEvent(t.replace('pointer','mouse'),o)); }catch(_){} } }
+          fire('pointerdown'); fire('mousedown'); fire('pointerup'); fire('mouseup');
+          if (\(button)===2) { fire('contextmenu'); }
+          else { for (var i=0;i<\(max(1, clicks));i++) fire('click'); if (\(clicks)>=2) fire('dblclick'); }
+          if (el.focus) { try { el.focus(); } catch(e){} }
+          return JSON.stringify({ ok:true, tag:el.tagName.toLowerCase(), id:el.id||undefined, text:String(el.innerText||el.value||'').trim().slice(0,80) });
+        })()
+        """
+    }
+
+    static func computerHover(x: Int, y: Int) -> String {
+        """
+        (function(){
+          \(overlayJS)
+          var x=\(x), y=\(y); window.__smcpMove(x,y);
+          var el = document.elementFromPoint(x,y);
+          if (!el) return JSON.stringify({ ok:false, error:'no element at ('+x+','+y+')' });
+          var o = { bubbles:true, cancelable:true, composed:true, view:window, clientX:x, clientY:y };
+          ['pointerover','mouseover','pointermove','mousemove','mouseenter'].forEach(function(t){ try{ el.dispatchEvent(t.charAt(0)==='p'?new PointerEvent(t,o):new MouseEvent(t,o)); }catch(e){} });
+          return JSON.stringify({ ok:true, tag:el.tagName.toLowerCase() });
+        })()
+        """
+    }
+
+    /// Type into the currently focused field (click a field first). Appends at the end.
+    static func computerType(text: String) -> String {
+        """
+        (function(){
+          var el = document.activeElement;
+          if (!el || el === document.body) return JSON.stringify({ ok:false, error:'no focused field — click an input first' });
+          var t = \(literal(text));
+          if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) {
+            var proto = (el instanceof HTMLTextAreaElement) ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+            var d = Object.getOwnPropertyDescriptor(proto,'value');
+            var nv = (el.value||'') + t;
+            if (d && d.set) d.set.call(el, nv); else el.value = nv;
+            el.dispatchEvent(new Event('input',{bubbles:true}));
+            el.dispatchEvent(new Event('change',{bubbles:true}));
+          } else if (el.isContentEditable) {
+            try { document.execCommand('insertText', false, t); } catch(e){ el.textContent = (el.textContent||'') + t; }
+            el.dispatchEvent(new Event('input',{bubbles:true}));
+          } else { return JSON.stringify({ ok:false, error:'focused element is not editable' }); }
+          return JSON.stringify({ ok:true });
+        })()
+        """
+    }
+
+    /// Dispatch a key / combo to the focused element. Synthetic key events don't trigger most
+    /// browser defaults, so Enter-to-submit is special-cased; complex shortcuts need real mode.
+    static func computerKey(combo: String) -> String {
+        """
+        (function(){
+          var el = document.activeElement || document.body;
+          var parts = \(literal(combo)).split('+').map(function(s){ return s.trim().toLowerCase(); });
+          var key = parts[parts.length-1];
+          var map = {enter:'Enter','return':'Enter',tab:'Tab',escape:'Escape',esc:'Escape',backspace:'Backspace','delete':'Delete',space:' ',up:'ArrowUp',down:'ArrowDown',left:'ArrowLeft',right:'ArrowRight',home:'Home',end:'End',pageup:'PageUp',pagedown:'PageDown'};
+          var k = map[key] || key;
+          var o = { key:k, bubbles:true, cancelable:true, composed:true,
+            ctrlKey: parts.indexOf('ctrl')>=0||parts.indexOf('control')>=0,
+            shiftKey: parts.indexOf('shift')>=0,
+            altKey: parts.indexOf('alt')>=0||parts.indexOf('opt')>=0,
+            metaKey: parts.indexOf('cmd')>=0||parts.indexOf('command')>=0||parts.indexOf('meta')>=0 };
+          el.dispatchEvent(new KeyboardEvent('keydown',o));
+          el.dispatchEvent(new KeyboardEvent('keyup',o));
+          if (k==='Enter' && !o.shiftKey && el.form) { if (el.form.requestSubmit) el.form.requestSubmit(); else el.form.submit(); }
+          return JSON.stringify({ ok:true, key:k });
+        })()
+        """
+    }
+
+    static func computerScroll(x: Int?, y: Int?, dx: Int, dy: Int) -> String {
+        let elExpr = (x != nil && y != nil) ? "document.elementFromPoint(\(x!),\(y!))" : "null"
+        return """
+        (function(){
+          var dx=\(dx), dy=\(dy);
+          var el = \(elExpr);
+          var sc = el;
+          while (sc && sc !== document.body && sc !== document.documentElement) {
+            var s = getComputedStyle(sc);
+            if (/(auto|scroll)/.test(s.overflowY + ' ' + s.overflowX) && (sc.scrollHeight>sc.clientHeight || sc.scrollWidth>sc.clientWidth)) break;
+            sc = sc.parentElement;
+          }
+          if (sc && sc !== document.body && sc !== document.documentElement) sc.scrollBy(dx,dy); else window.scrollBy(dx,dy);
+          return JSON.stringify({ ok:true, x:window.scrollX, y:window.scrollY });
+        })()
+        """
+    }
+
+    static func computerDrag(x1: Int, y1: Int, x2: Int, y2: Int, modifiers: String?) -> String {
+        """
+        (function(){
+          \(overlayJS)
+          var x1=\(x1), y1=\(y1), x2=\(x2), y2=\(y2);
+          var el = document.elementFromPoint(x1,y1);
+          if (!el) return JSON.stringify({ ok:false, error:'no element at start' });
+          window.__smcpMove(x1,y1); window.__smcpRip(x1,y1);
+          function ev(t,x,y,tgt){ var o={bubbles:true,cancelable:true,composed:true,view:window,clientX:x,clientY:y,\(modifierFields(modifiers))}; (tgt||el).dispatchEvent(t.charAt(0)==='p'?new PointerEvent(t,o):new MouseEvent(t,o)); }
+          ev('pointerdown',x1,y1); ev('mousedown',x1,y1);
+          var steps=12; for (var i=1;i<=steps;i++){ var x=Math.round(x1+(x2-x1)*i/steps), y=Math.round(y1+(y2-y1)*i/steps); ev('pointermove',x,y); ev('mousemove',x,y); }
+          var end = document.elementFromPoint(x2,y2) || el;
+          window.__smcpMove(x2,y2); window.__smcpRip(x2,y2);
+          ev('pointerup',x2,y2,end); ev('mouseup',x2,y2,end);
+          return JSON.stringify({ ok:true });
+        })()
+        """
+    }
 }
