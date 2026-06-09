@@ -285,10 +285,10 @@ enum SafariJS {
           (document.head || document.documentElement).appendChild(st);
           var c = document.createElement('div'); c.id = '__smcpCur';
           c.style.cssText = 'position:fixed;left:-100px;top:-100px;z-index:2147483647;pointer-events:none;transition:left .1s,top .1s;width:0;height:0';
-          c.innerHTML = '<svg width="22" height="22" viewBox="0 0 20 20" style="filter:drop-shadow(0 1px 2px rgba(0,0,0,.45))"><path d="M3 1l0 16 4.2-4.2 2.5 5.5 2.4-1-2.5-5.4 5.7 0z" fill="#7c5cff" stroke="#fff" stroke-width="1.2"/></svg>';
+          c.innerHTML = '<svg width="22" height="22" viewBox="0 0 20 20" style="filter:drop-shadow(0 1px 2px rgba(0,0,0,.45))"><path d="M3 1l0 16 4.2-4.2 2.5 5.5 2.4-1-2.5-5.4 5.7 0z" fill="#ff8a00" stroke="#fff" stroke-width="1.2"/></svg>';
           (document.body || document.documentElement).appendChild(c);
           window.__smcpMove = function(x,y){ c.style.left=x+'px'; c.style.top=y+'px'; };
-          window.__smcpRip = function(x,y){ var r=document.createElement('div'); r.style.cssText='position:fixed;left:'+x+'px;top:'+y+'px;width:36px;height:36px;border-radius:50%;background:rgba(124,92,255,.5);z-index:2147483646;pointer-events:none;animation:__smcpR .5s ease-out forwards'; (document.body||document.documentElement).appendChild(r); setTimeout(function(){r.remove();},520); };
+          window.__smcpRip = function(x,y){ var r=document.createElement('div'); r.style.cssText='position:fixed;left:'+x+'px;top:'+y+'px;width:36px;height:36px;border-radius:50%;background:rgba(255,138,0,.55);z-index:2147483646;pointer-events:none;animation:__smcpR .5s ease-out forwards'; (document.body||document.documentElement).appendChild(r); setTimeout(function(){r.remove();},520); };
         }
         """
 

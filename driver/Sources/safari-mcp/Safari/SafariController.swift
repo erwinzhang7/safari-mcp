@@ -170,9 +170,11 @@ final class SafariController {
     @discardableResult
     func newTab(url: String?) throws -> String {
         let props = url.map { " with properties {URL:\"\(AppleScript.escape($0))\"}" } ?? ""
+        // No `activate`: the tab is created and made current in its window (so it renders for
+        // screenshots and is drivable by id) WITHOUT pulling Safari to the foreground — so it
+        // won't interrupt whatever app/window the user is in.
         let source = """
         tell application "Safari"
-            activate
             if (count of windows) is 0 then
                 make new document\(props)
             else
@@ -181,7 +183,7 @@ final class SafariController {
         end tell
         """
         _ = try AppleScript.run(source)
-        return "Opened a new tab\(url.map { " at \($0)" } ?? "")."
+        return "Opened a new background tab\(url.map { " at \($0)" } ?? "")."
     }
 
     /// Close the tab addressed by `tabId` (default: current tab of the front window).
