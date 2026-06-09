@@ -19,17 +19,24 @@
   var outbox = [];
   var MAX_OUTBOX = 200;
 
+  // Storage is only a cache for the popup; the driver re-pushes the authoritative allowlist on
+  // connect. Guard it so a missing "storage" permission can never crash the whole worker (which
+  // would kill the bridge connection too).
+  var store = (api.storage && api.storage.local) ? api.storage.local : null;
+
   var allowed = {};
-  api.storage.local.get(["allowedOrigins"], function (v) {
-    (v && v.allowedOrigins ? v.allowedOrigins : []).forEach(function (o) { allowed[o] = true; });
-  });
+  if (store) {
+    store.get(["allowedOrigins"], function (v) {
+      (v && v.allowedOrigins ? v.allowedOrigins : []).forEach(function (o) { allowed[o] = true; });
+    });
+  }
 
   function originOf(url) { try { return new URL(url).origin; } catch (e) { return null; } }
   function isAllowed(url) { var o = originOf(url); return o ? !!allowed[o] : false; }
   function setAllowed(origins) {
     allowed = {};
     (origins || []).forEach(function (o) { allowed[o] = true; });
-    api.storage.local.set({ allowedOrigins: origins || [] });
+    if (store) store.set({ allowedOrigins: origins || [] });
     try { api.runtime.sendMessage({ smcp: "allowlist", origins: origins || [] }); } catch (e) {}
   }
 
