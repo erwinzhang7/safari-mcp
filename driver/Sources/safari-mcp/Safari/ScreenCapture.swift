@@ -24,17 +24,17 @@ enum ScreenCapture {
 
     // MARK: - Public
 
-    /// Capture a Safari window's pixels. `zIndex` (1 = frontmost) selects the window from
-    /// CGWindowList's front-to-back order — reliable even when windows are stacked at identical
-    /// bounds; `wantBounds` is a fallback discriminator. Returns PNG bytes.
-    static func capturePNG(zIndex: Int? = nil, matchingBounds wantBounds: CGRect?) throws -> Data {
+    /// Capture a Safari window's pixels. A Safari window's AppleScript `id` IS its CGWindowID,
+    /// so `windowId` (from a tabId) selects the exact window — reliably, even when it's stacked
+    /// behind or fully occluded by another. nil → the frontmost Safari window. Returns PNG bytes.
+    static func capturePNG(windowId: Int? = nil, matchingBounds wantBounds: CGRect?) throws -> Data {
         // Detect permission first. CGRequestScreenCaptureAccess() also surfaces the system
         // prompt the first time, so the user gets a one-click path.
         if !CGPreflightScreenCaptureAccess() {
             _ = CGRequestScreenCaptureAccess()
             throw Failure(description: permissionHint)
         }
-        let windowID = try safariWindowID(zIndex: zIndex, matchingBounds: wantBounds)
+        let windowID = try safariWindowID(windowId: windowId, matchingBounds: wantBounds)
 
         let tmp = FileManager.default.temporaryDirectory
             .appendingPathComponent("smcp-shot-\(UUID().uuidString).png")
@@ -122,19 +122,21 @@ enum ScreenCapture {
 
     // MARK: - Window lookup
 
-    /// Find the on-screen Safari window's CGWindowID. Filters to normal (layer 0) windows owned
-    /// by "Safari", kept in CGWindowList's front-to-back order. `zIndex` (1 = frontmost, matching
-    /// AppleScript's window index) is the primary selector; `wantBounds` is a fallback.
-    static func safariWindowID(zIndex: Int? = nil, matchingBounds wantBounds: CGRect?) throws
+    /// Resolve the CGWindowID to capture. A Safari window's AppleScript `id` equals its
+    /// CGWindowID, so when `windowId` is given we use it directly — this captures the exact
+    /// window even when it's occluded and thus absent from the on-screen list. With no windowId
+    /// we pick the frontmost on-screen Safari window (front-to-back order), bounds as fallback.
+    static func safariWindowID(windowId: Int?, matchingBounds wantBounds: CGRect?) throws
         -> CGWindowID
     {
+        if let wid = windowId, wid > 0 { return CGWindowID(wid) }
+
         let opts: CGWindowListOption = [.optionOnScreenOnly, .excludeDesktopElements]
         guard
             let infos = CGWindowListCopyWindowInfo(opts, kCGNullWindowID) as? [[String: Any]]
         else {
             throw Failure(description: "Could not enumerate windows (CGWindowList returned nil).")
         }
-        // Preserves z-order (front to back), same order as AppleScript window indices.
         let candidates = infos.filter {
             ($0[kCGWindowOwnerName as String] as? String) == "Safari"
                 && (($0[kCGWindowLayer as String] as? Int) ?? -1) == 0
@@ -144,27 +146,11 @@ enum ScreenCapture {
                 description:
                     "No on-screen Safari window found. Make sure Safari is open and not minimized.")
         }
-        // z-order index is the reliable discriminator for stacked windows.
-        if let z = zIndex, z >= 1, z <= candidates.count,
-            let id = candidates[z - 1][kCGWindowNumber as String] as? CGWindowID
-        {
-            return id
-        }
         let chosen: [String: Any]
-        if let want = wantBounds {
-            // Prefer an EXACT bounds match (AppleScript window bounds == CGWindow bounds, both
-            // top-left points) so stacked/overlapping windows don't get confused; fall back to
-            // closest only if nothing matches.
-            if let exact = candidates.first(where: { boundsMatch(boundsOf($0), want, tol: 4) }) {
-                chosen = exact
-            } else {
-                chosen =
-                    candidates.min {
-                        centerDistance(boundsOf($0), want) < centerDistance(boundsOf($1), want)
-                    } ?? candidates[0]
-            }
+        if let want = wantBounds, let exact = candidates.first(where: { boundsMatch(boundsOf($0), want, tol: 4) }) {
+            chosen = exact
         } else {
-            chosen = candidates.max { area(boundsOf($0)) < area(boundsOf($1)) } ?? candidates[0]
+            chosen = candidates.first ?? candidates[0]  // frontmost
         }
         guard let id = chosen[kCGWindowNumber as String] as? CGWindowID else {
             throw Failure(description: "Safari window had no window number.")
