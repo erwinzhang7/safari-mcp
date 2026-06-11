@@ -24,13 +24,13 @@ PROJ="$HERE/app/$APP_NAME/$APP_NAME.xcodeproj"
 echo
 echo "==> Done.  Project: $PROJ"
 echo
-echo "   To build & run (your steps — these need the Xcode GUI / Safari):"
+echo "   To build & run (these need the Xcode GUI / Safari):"
 echo "     1. open \"$PROJ\""
-echo "     2. Select both targets → Signing & Capabilities → set Team/identity"
-echo "        (your 'NotchApp Dev' cert, or add a free Apple ID for a Development cert)."
+echo "     2. Select both targets → Signing & Capabilities → set your Team/identity"
+echo "        (a free Apple ID gives an Apple Development cert)."
 echo "     3. Product ▸ Run (builds the app, installs the extension)."
 echo "     4. Safari ▸ Settings ▸ Advanced ▸ 'Show features for web developers'."
-echo "     5. Safari ▸ Develop ▸ 'Allow Unsigned Extensions' (if using the self-signed cert)."
+echo "     5. Safari ▸ Develop ▸ 'Allow Unsigned Extensions' (if not signed by a Developer ID)."
 echo "     6. Safari ▸ Settings ▸ Extensions ▸ enable 'Safari MCP'."
 echo "     7. On a site, click the toolbar icon ▸ 'Always Allow on This Website'."
 echo

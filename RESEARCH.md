@@ -1,7 +1,7 @@
 # Research findings — verified against current docs (Xcode 26.5, Safari 18+, MCP SDK 1.29)
 
-Distilled from a 5-agent verification pass. Each section ends with the load-bearing
-conclusion for our design. **Confidence: high across all five topics.**
+Distilled from a verification pass against current platform docs. Each section ends with the
+load-bearing conclusion for the design.
 
 ## 1. MCP TypeScript SDK (`@modelcontextprotocol/sdk` v1.29.0)
 

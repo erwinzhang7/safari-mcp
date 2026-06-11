@@ -31,3 +31,15 @@ __pycache__/
 # Generated Safari Xcode project (regenerate with scripts/build-extension.sh).
 # extension/ is the source of truth; this is a build artifact.
 /app/
+
+# AI coding-assistant artifacts (configs, rules, session/scratch files) — keep them
+# out of the repo so they're never committed by accident.
+CLAUDE.md
+CLAUDE.local.md
+.claude/
+.cursor/
+.cursorrules
+.aider*
+.continue/
+.windsurf*
+.github/copilot-instructions.md

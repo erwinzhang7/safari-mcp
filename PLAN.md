@@ -37,9 +37,9 @@ Claude Code ──stdio(MCP)──▶ Node MCP server ──▶ Transport ┄┄
 
 - **Bridge B — WebSocket** (primary for self-verification): the SW opens
   `ws://127.0.0.1:<port>`; Node runs the WS server. Needs `com.apple.security.network.client`
-  on the extension. No Swift, no App Groups. **I can test the whole pipeline end-to-end
-  with this** using a headless WS client, so everything except Safari-specific behavior is
-  verified before you ever touch Xcode.
+  on the extension. No Swift, no App Groups. The whole pipeline can be tested end-to-end
+  with a headless WS client, so everything except Safari-specific behavior is verified
+  before touching Xcode.
 - **Bridge A — Native messaging** (what you asked for): SW runs a **long-poll** loop —
   `sendNativeMessage({type:"dequeue"})`; the **Swift handler** forwards each call over a
   unix socket in the **App Group container** to Node, which holds the response until a
@@ -105,11 +105,11 @@ safari-mcp/
 2. **MCP server core** (protocol, transport seam, bridge, tools) — self-test with a mock client.
 3. **Extension core** — manifest + content.js + background executor + Port relay.
 4. **Bridge B (WebSocket)** both ends — **end-to-end self-test** with a headless WS driver.
-5. **Bridge A (native)** — Swift handler + `transport-native.js` + the **swiftc socket spike** (I run the spike to prove the socket protocol; the *sandboxed* case needs you).
+5. **Bridge A (native)** — Swift handler + `transport-native.js` + the **swiftc socket spike** (a socket spike proves the protocol; the *sandboxed* case needs manual testing in Safari).
 6. **Xcode project** via converter + App Group entitlements + build attempt.
 7. Docs + Claude Code MCP registration.
 
-## What only you can test (I'll flag each as I reach it)
+## What requires manual testing
 
 - Enabling the unsigned extension (Develop → Allow Unsigned Extensions; resets per launch).
 - Granting Safari's per-site host-access prompts (nothing automates this away).
