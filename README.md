@@ -41,13 +41,25 @@ one thing native automation can't easily do: capture console/network from inside
 
 ## Build & install
 
+**Quick start** (build the driver and register it globally in one command):
+
+```sh
+# Optional but recommended: a stable signing identity so macOS permission grants persist.
+export SMCP_SIGN_IDENTITY="Apple Development: you@example.com"
+make install          # builds + signs the driver, registers it as a global MCP server
+make build-extension  # generates the Xcode project; then build/run it once (step 2 below)
+```
+
+Then restart your MCP client and finish the Safari steps below. The two halves in detail:
+
 ### 1. Driver
 
 ```sh
 # Signs with $SMCP_SIGN_IDENTITY (defaults to ad-hoc "-"). Set it to a stable identity so the
 # macOS Automation grant sticks across rebuilds, e.g. SMCP_SIGN_IDENTITY="Apple Development: you@example.com".
 ./scripts/build-driver.sh release
-claude mcp add safari --scope user -- "$(pwd)/driver/.build/arm64-apple-macosx/release/safari-mcp"
+# Register it (the script prints the exact binary path; `make install` does this for you):
+claude mcp add safari --scope user -- "$(cd driver && swift build -c release --show-bin-path)/safari-mcp"
 ```
 
 One-time macOS grants (per the signing identity):
