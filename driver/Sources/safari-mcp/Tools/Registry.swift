@@ -11,12 +11,23 @@ enum Tools {
     ) -> ToolRegistry {
         let r = ToolRegistry()
 
+        // Resolve the tab a tool acts on, and adopt it as this session's tab. An explicit tabId
+        // (from list_tabs) binds the session to that tab; with no tabId we fall back to the
+        // session's already-bound tab, and only then to the frontmost document. This is what
+        // stops concurrent Claude sessions from clobbering each other's front tab — once a
+        // session has opened or addressed a tab, its no-tabId calls stay on that tab.
+        let tabFor: (Args) -> Int? = { a in
+            let explicit = a.int("tabId")
+            safari.bind(tabId: explicit)
+            return safari.resolve(explicit)
+        }
+
         // Per-site action gate. Tools that act on a page or run JS call this first; it resolves
         // the target tab's origin and, if not yet allowed, pops a native Allow/Deny dialog (the
         // ONLY way to grant from here — Claude can't self-authorize). Read-only tools skip it.
         // Non-web schemes (about:, data:, …) and unresolvable origins are not gated.
         let requireAuth: (Args) throws -> Void = { a in
-            let tabId = a.int("tabId")
+            let tabId = tabFor(a)
             guard let url = try? safari.tabURL(tabId: tabId),
                 let origin = Permissions.origin(of: url)
             else { return }
@@ -31,11 +42,16 @@ enum Tools {
                 + "still work; ask the user to Allow this site (or grant it in the extension popup).")
         }
 
-        // Optional integer tabId targets `tab N of front window` (1-based, from list_tabs);
-        // omit it to act on the frontmost document.
+        // Stable tabId from safari_list_tabs / safari_new_tab. Passing one also binds this
+        // session to that tab; omit it to reuse the session's bound tab (the one it opened or
+        // last addressed), falling back to the frontmost document only if none is bound.
         let tabIdProp: JSONValue = [
             "type": "integer",
-            "description": "1-based tab index in the front window (from safari_list_tabs). Omit for the active tab.",
+            "description": .string(
+                "Stable tab id from safari_list_tabs or safari_new_tab. Passing it also makes this "
+                + "session target that tab from now on. Omit to reuse this session's tab (the one it "
+                + "opened or last used); only if none has been set does it fall back to the active tab. "
+                + "Prefer opening your own tab with safari_new_tab so concurrent sessions don't collide."),
         ]
 
         // safari_list_tabs ---------------------------------------------------
@@ -80,7 +96,7 @@ enum Tools {
                 let a = Args(args)
                 try requireAuth(a)
                 let url = try a.requiredString("url")
-                let final = try safari.navigate(to: url, tabId: a.int("tabId"))
+                let final = try safari.navigate(to: url, tabId: tabFor(a))
                 return .text("Navigated to \(final)")
             })
 
@@ -103,7 +119,7 @@ enum Tools {
                 let a = Args(args)
                 let maxChars = a.int("maxChars") ?? 20000
                 let text = try safari.runJavaScript(
-                    SafariJS.pageText(maxChars: maxChars), tabId: a.int("tabId"))
+                    SafariJS.pageText(maxChars: maxChars), tabId: tabFor(a))
                 return .text(text.isEmpty ? "(page has no visible text)" : text)
             })
 
@@ -128,7 +144,7 @@ enum Tools {
                 let a = Args(args)
                 let max = a.int("maxElements") ?? 200
                 let json = try safari.runJavaScript(
-                    SafariJS.snapshot(maxElements: max), tabId: a.int("tabId"))
+                    SafariJS.snapshot(maxElements: max), tabId: tabFor(a))
                 return .text(json.isEmpty ? "{}" : json)
             })
 
@@ -154,7 +170,7 @@ enum Tools {
                 let a = Args(args)
                 let query = try a.requiredString("query")
                 let json = try safari.runJavaScript(
-                    SafariJS.find(query: query, max: 50), tabId: a.int("tabId"))
+                    SafariJS.find(query: query, max: 50), tabId: tabFor(a))
                 return .text(json.isEmpty ? "{}" : json)
             })
 
@@ -180,7 +196,7 @@ enum Tools {
                 try requireLocator(a)
                 let json = try safari.runJavaScript(
                     SafariJS.click(ref: a.string("ref"), selector: a.string("selector"), text: a.string("text")),
-                    tabId: a.int("tabId"))
+                    tabId: tabFor(a))
                 return .text(json)
             })
 
@@ -215,7 +231,7 @@ enum Tools {
                     SafariJS.type(
                         text: value, ref: a.string("ref"), selector: a.string("selector"),
                         locatorText: a.string("locatorText"), submit: a.bool("submit") ?? false),
-                    tabId: a.int("tabId"))
+                    tabId: tabFor(a))
                 return .text(json)
             })
 
@@ -242,7 +258,7 @@ enum Tools {
                 // Wrap in an IIFE so the caller's `return` works. Safari's `do JavaScript`
                 // evaluates like eval(), where a top-level `return` is a syntax error.
                 let wrapped = "(function(){\n\(code)\n})()"
-                let result = try safari.runJavaScript(wrapped, tabId: a.int("tabId"))
+                let result = try safari.runJavaScript(wrapped, tabId: tabFor(a))
                 return .text(result.isEmpty ? "(no result / undefined)" : result)
             })
 
@@ -267,7 +283,7 @@ enum Tools {
                 ]
             ) { args in
                 let a = Args(args)
-                let tabId = a.int("tabId")
+                let tabId = tabFor(a)
                 let raise = a.bool("bringToFront") ?? false
                 let bounds = try? safari.windowBoundsForCapture(tabId: tabId, raise: raise)
                 if raise { usleep(150_000) }  // let the compositor settle after raising
@@ -295,7 +311,12 @@ enum Tools {
                     ],
                 ]
             ) { args in
-                .text(try safari.newTab(url: Args(args).string("url")))
+                let url = Args(args).string("url")
+                let tabId = try safari.newTab(url: url)
+                safari.bind(tabId: tabId)  // this session now owns the tab it just opened
+                return .text(
+                    "Opened a new background tab (tabId \(tabId))\(url.map { " at \($0)" } ?? "") "
+                    + "and bound this session to it — later tools default to this tab.")
             })
 
         // safari_close_tab ---------------------------------------------------
@@ -307,7 +328,10 @@ enum Tools {
             ) { args in
                 let a = Args(args)
                 try requireAuth(a)
-                return .text(try safari.closeTab(tabId: a.int("tabId")))
+                let target = tabFor(a)
+                let result = try safari.closeTab(tabId: target)
+                safari.unbindIfBound(tabId: target)  // don't keep pointing at a closed tab
+                return .text(result)
             })
 
         // safari_activate_tab ------------------------------------------------
@@ -319,7 +343,7 @@ enum Tools {
                     "type": "object", "properties": ["tabId": tabIdProp], "required": ["tabId"],
                 ]
             ) { args in
-                .text(try safari.activateTab(tabId: Args(args).int("tabId")))
+                .text(try safari.activateTab(tabId: tabFor(Args(args))))
             })
 
         // safari_reload ------------------------------------------------------
@@ -331,7 +355,7 @@ enum Tools {
             ) { args in
                 let a = Args(args)
                 try requireAuth(a)
-                _ = try safari.runJavaScript("location.reload()", tabId: a.int("tabId"))
+                _ = try safari.runJavaScript("location.reload()", tabId: tabFor(a))
                 return .text("Reloaded.")
             })
 
@@ -344,7 +368,7 @@ enum Tools {
             ) { args in
                 let a = Args(args)
                 try requireAuth(a)
-                _ = try safari.runJavaScript("history.back()", tabId: a.int("tabId"))
+                _ = try safari.runJavaScript("history.back()", tabId: tabFor(a))
                 return .text("Went back.")
             })
         r.register(
@@ -355,7 +379,7 @@ enum Tools {
             ) { args in
                 let a = Args(args)
                 try requireAuth(a)
-                _ = try safari.runJavaScript("history.forward()", tabId: a.int("tabId"))
+                _ = try safari.runJavaScript("history.forward()", tabId: tabFor(a))
                 return .text("Went forward.")
             })
 
@@ -380,7 +404,7 @@ enum Tools {
                 guard let w = a.int("width"), let h = a.int("height") else {
                     throw ToolError("Provide width and height.")
                 }
-                return .text(try safari.setWindowSize(width: w, height: h, tabId: a.int("tabId")))
+                return .text(try safari.setWindowSize(width: w, height: h, tabId: tabFor(a)))
             })
 
         // safari_scroll ------------------------------------------------------
@@ -410,7 +434,7 @@ enum Tools {
                     SafariJS.scroll(
                         ref: a.string("ref"), selector: a.string("selector"),
                         direction: a.string("direction") ?? "down", amount: a.int("amount") ?? 600),
-                    tabId: a.int("tabId"))
+                    tabId: tabFor(a))
                 return .text(json)
             })
 
@@ -441,7 +465,7 @@ enum Tools {
                 }
                 let json = try safari.runJavaScript(
                     SafariJS.setValue(value: value, ref: a.string("ref"), selector: a.string("selector")),
-                    tabId: a.int("tabId"))
+                    tabId: tabFor(a))
                 return .text(json)
             })
 
@@ -466,7 +490,7 @@ enum Tools {
                 try requireLocator(a)
                 let json = try safari.runJavaScript(
                     SafariJS.inspect(ref: a.string("ref"), selector: a.string("selector"), text: a.string("text")),
-                    tabId: a.int("tabId"))
+                    tabId: tabFor(a))
                 return .text(json)
             })
 
@@ -501,7 +525,7 @@ enum Tools {
                 if ["set", "remove", "clear"].contains(action) { try requireAuth(a) }
                 let json = try safari.runJavaScript(
                     SafariJS.storage(area: area, action: action, key: a.string("key"), value: a.string("value")),
-                    tabId: a.int("tabId"))
+                    tabId: tabFor(a))
                 return .text(json)
             })
 
@@ -526,7 +550,7 @@ enum Tools {
                 ]
             ) { args in
                 let a = Args(args)
-                let tabId = a.int("tabId")
+                let tabId = tabFor(a)
                 let timeoutMs = a.int("timeoutMs") ?? 10000
                 let deadline = Date().addingTimeInterval(Double(timeoutMs) / 1000.0)
 
@@ -608,7 +632,7 @@ enum Tools {
             ) { args in
                 let a = Args(args)
                 let action = try a.requiredString("action")
-                let tabId = a.int("tabId")
+                let tabId = tabFor(a)
                 let real = a.bool("real") == true
                 let mods = a.string("modifiers")
                 func coord(_ key: String) -> (x: Int, y: Int)? {
@@ -891,7 +915,7 @@ enum Tools {
                         ref: a.string("ref"), selector: a.string("selector"),
                         base64: data.base64EncodedString(), filename: name,
                         mime: mimeType(forPath: path)),
-                    tabId: a.int("tabId"))
+                    tabId: tabFor(a))
                 return .text(json)
             })
 

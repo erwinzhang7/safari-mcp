@@ -19,6 +19,25 @@ struct TabInfo {
 /// Events"), which is how every DOM-level tool reads and acts on the page.
 final class SafariController {
 
+    /// The tab THIS MCP session has adopted. Once set — by `safari_new_tab`, or by passing an
+    /// explicit `tabId` to any tool — tools called with no `tabId` target this tab instead of
+    /// whatever Safari window happens to be frontmost. That's what keeps concurrent Claude
+    /// sessions from fighting over the front tab: each driver process is one session, and the
+    /// MCP server handles requests serially, so a plain var needs no locking.
+    private(set) var sessionTabId: Int?
+
+    /// Adopt `tabId` as the session's tab. nil is ignored so a tool call without a tabId never
+    /// accidentally clears an existing binding.
+    func bind(tabId: Int?) { if let tabId { sessionTabId = tabId } }
+
+    /// Drop the session binding if it points at `tabId` (e.g. that tab was just closed), so the
+    /// next no-tabId call falls back to the frontmost document rather than a dead tab.
+    func unbindIfBound(tabId: Int?) { if let tabId, sessionTabId == tabId { sessionTabId = nil } }
+
+    /// The tab a tool should act on: the explicit `tabId` if given, else the session's bound
+    /// tab, else nil (the frontmost document). Pass the result anywhere a tabId is expected.
+    func resolve(_ explicit: Int?) -> Int? { explicit ?? sessionTabId }
+
     /// Run JS in the target document and return its result coerced to text.
     /// Callers that want structured data should have the JS return a JSON string.
     @discardableResult
@@ -167,23 +186,32 @@ final class SafariController {
     // MARK: - Tabs & window (AppleScript)
 
     /// Open a new tab (in the front window, or a new document if none), optionally at `url`.
+    /// Returns the new tab's stable `tabId` so the session can bind to it.
     @discardableResult
-    func newTab(url: String?) throws -> String {
+    func newTab(url: String?) throws -> Int {
         let props = url.map { " with properties {URL:\"\(AppleScript.escape($0))\"}" } ?? ""
         // No `activate`: the tab is created and made current in its window (so it renders for
         // screenshots and is drivable by id) WITHOUT pulling Safari to the foreground — so it
-        // won't interrupt whatever app/window the user is in.
+        // won't interrupt whatever app/window the user is in. We then read back the owning
+        // window's stable id + the new tab's index to form its tabId.
         let source = """
         tell application "Safari"
             if (count of windows) is 0 then
                 make new document\(props)
+                set w to window 1
             else
                 tell front window to set current tab to (make new tab\(props))
+                set w to front window
             end if
+            return ((id of w) as text) & "," & ((index of current tab of w) as text)
         end tell
         """
-        _ = try AppleScript.run(source)
-        return "Opened a new background tab\(url.map { " at \($0)" } ?? "")."
+        let raw = try AppleScript.run(source)
+        let f = raw.split(separator: ",").compactMap { Int($0.trimmingCharacters(in: .whitespaces)) }
+        guard f.count == 2 else {
+            throw ToolError("Opened a new tab but could not resolve its id.")
+        }
+        return f[0] * 1000 + f[1]
     }
 
     /// Close the tab addressed by `tabId` (default: current tab of the front window).
