@@ -1,46 +1,64 @@
 import Foundation
 import Network
 
-/// Native WebSocket server (Network.framework, no third-party deps) that the Safari
-/// extension connects to. The extension streams console/network telemetry up; the server
-/// ingests it into the LogBuffer. Bound to loopback only.
+/// The BROKER role of the bridge. Whichever driver binds the port runs this. It owns the one
+/// WebSocket the Safari extension connects to, and multiplexes it across every Claude session:
 ///
-/// Bidirectional-capable: `broadcast` can push JSON to connected clients, reserved for
-/// future driver→extension command routing.
+///   • The extension streams console/network telemetry here, each event stamped with the
+///     `session` token of the tab's owning driver (the driver injects window.__smcpSession).
+///   • The broker forwards every telemetry event to the connected driver-clients, and also
+///     ingests the events that belong to its OWN session into its LogBuffer.
+///   • Each driver-client filters the forwarded stream to its own session. Net effect: every
+///     session sees exactly its own tabs' telemetry.
+///   • Allowlist (driver→extension) and grant/revoke (extension popup→driver) keep working;
+///     the allowlist is the disk-backed union across all sessions, re-pushed on a timer so
+///     grants made by client sessions reach the extension.
+///
+/// Loopback only. Native Network.framework, no third-party deps.
 final class BridgeServer {
     private let port: UInt16
     private let logBuffer: LogBuffer
     private let permissions: Permissions
+    private let sessionId: String
     private let queue = DispatchQueue(label: "smcp.bridge")
     private var listener: NWListener?
     private var connections: [ObjectIdentifier: NWConnection] = [:]
+    private var driverKeys: Set<ObjectIdentifier> = []  // connections that sent a driver-hello
     private let connLock = NSLock()
+    private var refreshTimerRunning = false
 
-    init(port: UInt16, logBuffer: LogBuffer, permissions: Permissions) {
+    init(port: UInt16, logBuffer: LogBuffer, permissions: Permissions, sessionId: String) {
         self.port = port
         self.logBuffer = logBuffer
         self.permissions = permissions
+        self.sessionId = sessionId
     }
 
-    /// JSON message announcing the current allowlist to the extension.
     private func allowlistMessage() -> JSONValue {
         ["type": .string("allowlist"), "origins": .array(permissions.all().map { .string($0) })]
     }
 
+    /// Total live connections (extension + driver-clients).
     var connectionCount: Int {
         connLock.lock(); defer { connLock.unlock() }
         return connections.count
     }
-    var isConnected: Bool { connectionCount > 0 }
+
+    /// True when the Safari extension (a non-driver connection) is attached.
+    var extensionConnected: Bool {
+        connLock.lock(); defer { connLock.unlock() }
+        return connections.keys.contains { !driverKeys.contains($0) }
+    }
+
+    var driverClientCount: Int {
+        connLock.lock(); defer { connLock.unlock() }
+        return driverKeys.count
+    }
 
     func start() throws {
-        guard let nwPort = NWEndpoint.Port(rawValue: port) else {
-            throw BridgeError.badPort
-        }
+        guard let nwPort = NWEndpoint.Port(rawValue: port) else { throw BridgeError.badPort }
         let params = NWParameters.tcp
         params.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: nwPort)  // loopback only
-        // No endpoint reuse: a port already held by another driver instance must fail to bind so
-        // the caller can try the next port (one distinct bridge per session).
         let ws = NWProtocolWebSocket.Options()
         ws.autoReplyPing = true
         params.defaultProtocolStack.applicationProtocols.insert(ws, at: 0)
@@ -48,25 +66,22 @@ final class BridgeServer {
         let listener = try NWListener(using: params)
         listener.newConnectionHandler = { [weak self] conn in self?.accept(conn) }
 
-        // Wait synchronously for the listener to become ready so the caller's port-scan loop can
-        // move on quickly. A taken port goes to `.waiting` (retrying) rather than `.failed`, so
-        // we treat anything that isn't a prompt `.ready` as "try the next port."
+        // Wait briefly for .ready so the caller's election can move on fast. A taken port goes
+        // to .waiting/.failed → treat as "not ours".
         let sem = DispatchSemaphore(value: 0)
         var ready = false
         listener.stateUpdateHandler = { state in
             switch state {
             case .ready: ready = true; sem.signal()
-            case .failed, .waiting: sem.signal()  // port in use / unavailable → not ours
+            case .failed, .waiting: sem.signal()
             default: break
             }
         }
         listener.start(queue: queue)
         _ = sem.wait(timeout: .now() + 0.6)
-        guard ready else {
-            listener.cancel()
-            throw BridgeError.bindFailed
-        }
+        guard ready else { listener.cancel(); throw BridgeError.bindFailed }
         self.listener = listener
+        startRefreshTimer()
     }
 
     func stop() {
@@ -74,7 +89,19 @@ final class BridgeServer {
         connLock.lock()
         for (_, c) in connections { c.cancel() }
         connections.removeAll()
+        driverKeys.removeAll()
         connLock.unlock()
+    }
+
+    /// Push the current allowlist union to the extension connection(s) only.
+    func pushAllowlist(_ origins: [String]) {
+        let msg: JSONValue = [
+            "type": .string("allowlist"), "origins": .array(origins.map { .string($0) }),
+        ]
+        connLock.lock()
+        let extConns = connections.filter { !driverKeys.contains($0.key) }.map { $0.value }
+        connLock.unlock()
+        for c in extConns { send(msg, on: c) }
     }
 
     // MARK: - Connections
@@ -82,12 +109,10 @@ final class BridgeServer {
     private func accept(_ conn: NWConnection) {
         let key = ObjectIdentifier(conn)
         connLock.lock(); connections[key] = conn; connLock.unlock()
-
         conn.stateUpdateHandler = { [weak self] state in
             switch state {
             case .ready:
-                log("bridge: extension connected")
-                // Push the current allowlist so the popup reflects authoritative state.
+                // Send the current allowlist; a driver-client simply ignores it.
                 self?.send(self?.allowlistMessage(), on: conn)
                 self?.receive(on: conn)
             case .failed, .cancelled:
@@ -101,9 +126,8 @@ final class BridgeServer {
 
     private func remove(_ key: ObjectIdentifier) {
         connLock.lock()
-        if connections.removeValue(forKey: key) != nil {
-            log("bridge: extension disconnected")
-        }
+        connections.removeValue(forKey: key)
+        driverKeys.remove(key)
         connLock.unlock()
     }
 
@@ -115,55 +139,60 @@ final class BridgeServer {
                     as? NWProtocolWebSocket.Metadata
             {
                 switch meta.opcode {
-                case .text, .binary:
-                    self.handleInbound(data)
-                case .close:
-                    conn.cancel()
-                    return
-                default:
-                    break
+                case .text, .binary: self.handleInbound(data, from: conn)
+                case .close: conn.cancel(); return
+                default: break
                 }
             }
-            if error == nil {
-                self.receive(on: conn)  // keep reading
-            } else {
-                conn.cancel()
-            }
+            if error == nil { self.receive(on: conn) } else { conn.cancel() }
         }
     }
 
-    /// One WS message may carry a single event object, or an array of them, or
-    /// `{ events: [...] }`. Newline-batched payloads are also tolerated.
-    private func handleInbound(_ data: Data) {
+    private func handleInbound(_ data: Data, from conn: NWConnection) {
         guard let value = try? JSONValue.decode(data) else {
-            // try newline-delimited batch
             if let text = String(data: data, encoding: .utf8) {
                 for line in text.split(separator: "\n") {
-                    if let v = try? JSONValue.decode(Data(line.utf8)) { ingestOne(v) }
+                    if let v = try? JSONValue.decode(Data(line.utf8)) { route(v, from: conn) }
                 }
             }
             return
         }
-        ingestOne(value)
+        route(value, from: conn)
     }
 
-    private func ingestOne(_ value: JSONValue) {
+    private func route(_ value: JSONValue, from conn: NWConnection) {
         if let arr = value.arrayValue {
-            for v in arr { ingestOne(v) }
-        } else if let events = value["events"]?.arrayValue {
-            for v in events { ingestOne(v) }
-        } else if let type = value["type"]?.stringValue,
-            type == "grant" || type == "revoke"
-        {
-            // Allowlist control from the extension popup (user-initiated).
+            for v in arr { route(v, from: conn) }
+            return
+        }
+        if let events = value["events"]?.arrayValue {
+            for v in events { route(v, from: conn) }
+            return
+        }
+        let type = value["type"]?.stringValue
+        switch type {
+        case "driver-hello":
+            connLock.lock(); driverKeys.insert(ObjectIdentifier(conn)); connLock.unlock()
+        case "grant", "revoke":
             guard let origin = value["origin"]?.stringValue, !origin.isEmpty else { return }
             if type == "grant" { permissions.grant(origin) } else { permissions.revoke(origin) }
-        } else {
-            logBuffer.ingest(value)
+        case "console", "network":
+            forwardToDrivers(value, except: ObjectIdentifier(conn))
+            if value["session"]?.stringValue == sessionId { logBuffer.ingest(value) }
+        default:
+            break
         }
     }
 
-    /// Send one JSON message to a specific connection.
+    private func forwardToDrivers(_ value: JSONValue, except sender: ObjectIdentifier) {
+        connLock.lock()
+        let targets = connections.filter { driverKeys.contains($0.key) && $0.key != sender }
+            .map { $0.value }
+        connLock.unlock()
+        guard !targets.isEmpty else { return }
+        for c in targets { send(value, on: c) }
+    }
+
     private func send(_ value: JSONValue?, on conn: NWConnection) {
         guard let value, let data = try? value.encoded() else { return }
         let meta = NWProtocolWebSocket.Metadata(opcode: .text)
@@ -171,23 +200,23 @@ final class BridgeServer {
         conn.send(content: data, contentContext: context, isComplete: true, completion: .idempotent)
     }
 
-    // MARK: - Broadcast (reserved for driver→extension commands)
-
-    func broadcast(_ value: JSONValue) {
-        guard let data = try? value.encoded() else { return }
-        let meta = NWProtocolWebSocket.Metadata(opcode: .text)
-        let context = NWConnection.ContentContext(identifier: "send", metadata: [meta])
-        connLock.lock()
-        let conns = Array(connections.values)
-        connLock.unlock()
-        for c in conns {
-            c.send(content: data, contentContext: context, isComplete: true, completion: .idempotent)
+    /// Periodically fold in allowlist changes other sessions persisted to disk and re-push the
+    /// union to the extension, so a grant made in a client session reaches capture quickly.
+    private func startRefreshTimer() {
+        if refreshTimerRunning { return }
+        refreshTimerRunning = true
+        func tick() {
+            queue.asyncAfter(deadline: .now() + 2.0) { [weak self] in
+                guard let self, self.listener != nil else { return }
+                if self.permissions.refreshFromDisk() { self.pushAllowlist(self.permissions.all()) }
+                tick()
+            }
         }
+        tick()
     }
 
     enum BridgeError: Error, CustomStringConvertible {
-        case badPort
-        case bindFailed
+        case badPort, bindFailed
         var description: String {
             switch self {
             case .badPort: return "invalid bridge port"

@@ -63,6 +63,16 @@ final class Permissions {
         try? data.write(to: fileURL, options: .atomic)  // temp + rename — no torn reads
     }
 
+    /// Re-read the on-disk allowlist (the shared source of truth across driver instances) into
+    /// memory. Returns true if it changed. The broker calls this to pick up grants/revokes made
+    /// by other sessions and re-push the union to the extension.
+    func refreshFromDisk() -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        guard let disk = readFile(), disk != origins else { return false }
+        origins = disk
+        return true
+    }
+
     /// Normalize a page URL to an origin key (scheme://host[:port], lowercased). Returns nil for
     /// non-web schemes (about:, safari-*, data:, etc.) which are never gated.
     static func origin(of url: String) -> String? {

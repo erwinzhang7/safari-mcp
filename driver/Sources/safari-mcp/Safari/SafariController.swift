@@ -19,6 +19,12 @@ struct TabInfo {
 /// Events"), which is how every DOM-level tool reads and acts on the page.
 final class SafariController {
 
+    /// This driver's session token. It's injected into every page the session touches so the
+    /// extension can stamp that tab's console/network telemetry with it; the bridge broker then
+    /// routes each event to the session that owns the tab.
+    let sessionId: String
+    init(sessionId: String) { self.sessionId = sessionId }
+
     /// The tab THIS MCP session has adopted. Once set — by `safari_new_tab`, or by passing an
     /// explicit `tabId` to any tool — tools called with no `tabId` target this tab instead of
     /// whatever Safari window happens to be frontmost. That's what keeps concurrent Claude
@@ -42,9 +48,13 @@ final class SafariController {
     /// Callers that want structured data should have the JS return a JSON string.
     @discardableResult
     func runJavaScript(_ js: String, tabId: Int? = nil) throws -> String {
+        // Stamp the session token first (guarded, so non-HTML docs like PDFs can't break the
+        // command) so the extension tags this tab's telemetry to this session. It piggybacks
+        // on the existing call — no extra AppleScript round-trip.
+        let stamped = "try{window.__smcpSession=\(SafariJS.literal(sessionId))}catch(e){};\n" + js
         let source = """
         tell application "Safari"
-            do JavaScript "\(AppleScript.escape(js))" in \(targetClause(tabId))
+            do JavaScript "\(AppleScript.escape(stamped))" in \(targetClause(tabId))
         end tell
         """
         return try AppleScript.run(source)

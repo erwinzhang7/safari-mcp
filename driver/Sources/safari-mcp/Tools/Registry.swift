@@ -6,7 +6,7 @@ import Foundation
 enum Tools {
 
     static func makeRegistry(
-        safari: SafariController, logBuffer: LogBuffer, bridge: BridgeServer,
+        safari: SafariController, logBuffer: LogBuffer, bridge: BridgeCoordinator,
         permissions: Permissions
     ) -> ToolRegistry {
         let r = ToolRegistry()
@@ -870,6 +870,7 @@ enum Tools {
             ) { _ in
                 let counts = logBuffer.counts()
                 let status: JSONValue = [
+                    "role": .string(bridge.role),
                     "extensionConnected": .bool(bridge.isConnected),
                     "connections": .int(bridge.connectionCount),
                     "consoleBuffered": .int(counts.console),
@@ -1026,7 +1027,7 @@ enum Tools {
 
     /// Format buffered telemetry as a JSON text block, with a hint if empty and the
     /// extension isn't connected.
-    private static func bridgeResult(entries: [JSONValue], bridge: BridgeServer, emptyHint: String)
+    private static func bridgeResult(entries: [JSONValue], bridge: BridgeCoordinator, emptyHint: String)
         -> ToolResult
     {
         if entries.isEmpty {

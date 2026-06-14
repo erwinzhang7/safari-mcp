@@ -25,6 +25,9 @@
       } else if (ev.type === "network") {
         window.__smcpStats.network++;
       }
+      // Tag with the owning session: the driver sets window.__smcpSession on tabs it controls,
+      // so the bridge broker can route this event to the Claude session that owns the tab.
+      if (window.__smcpSession) ev.session = window.__smcpSession;
       window.postMessage({ __smcp: true, payload: ev }, "*");
     } catch (e) {}
   };
