@@ -1,5 +1,5 @@
 # Safari MCP — convenience targets. Recipes use tabs (Make requirement).
-.PHONY: test driver-test bridge-test build-driver build-extension install uninstall icons clean
+.PHONY: test driver-test bridge-test epipe-test build-driver build-extension install uninstall icons clean
 
 # Where the driver binary is permanently installed, decoupled from this checkout so the
 # dev directory stays disposable. Override with PREFIX=... or DESTBIN=...
@@ -8,7 +8,7 @@ DESTBIN ?= $(PREFIX)/bin/safari-mcp
 # Stable signing identity so TCC remembers the Automation grant across rebuilds.
 SIGN_IDENTITY ?= NotchApp Dev
 
-test: driver-test bridge-test
+test: driver-test bridge-test epipe-test
 
 # One command: build+sign the driver, copy it OUT of .build/ to $(DESTBIN), and register
 # it as a global (user-scope) MCP server. Uses sudo only if $(DESTBIN)'s dir isn't writable.
@@ -39,6 +39,9 @@ driver-test:
 
 bridge-test:
 	cd driver && swift build && node test/bridge_selftest.mjs
+
+epipe-test:
+	cd driver && swift build && python3 test/epipe_selftest.py
 
 build-driver:
 	./scripts/build-driver.sh release

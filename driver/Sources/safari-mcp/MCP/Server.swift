@@ -1,8 +1,35 @@
 import Foundation
 
+/// Write all bytes to a POSIX file descriptor, retrying short writes and EINTR. Returns
+/// false on a broken pipe / closed fd instead of raising.
+///
+/// This exists because `FileHandle.write(_:)` raises an *uncatchable* Objective-C
+/// exception (NSFileHandleOperationException) on EPIPE — i.e. the moment the MCP client
+/// closes the stdio pipe, the next log/response write would abort the whole process
+/// (SIGABRT). Going straight to write(2) turns that into a graceful, handleable condition.
+@discardableResult
+func writeAll(_ fd: Int32, _ data: Data) -> Bool {
+    return data.withUnsafeBytes { (raw: UnsafeRawBufferPointer) -> Bool in
+        guard var ptr = raw.baseAddress else { return true }
+        var remaining = raw.count
+        while remaining > 0 {
+            let n = Darwin.write(fd, ptr, remaining)
+            if n > 0 {
+                ptr = ptr.advanced(by: n)
+                remaining -= n
+            } else if n < 0 && errno == EINTR {
+                continue
+            } else {
+                return false  // EPIPE / EBADF / 0 bytes — peer is gone
+            }
+        }
+        return true
+    }
+}
+
 /// Log to stderr. stdout is reserved for the JSON-RPC channel — never write logs there.
 func log(_ message: String) {
-    FileHandle.standardError.write(Data(("[safari-mcp] " + message + "\n").utf8))
+    _ = writeAll(2, Data(("[safari-mcp] " + message + "\n").utf8))
 }
 
 /// A hand-rolled MCP server over stdio. Implements just enough of JSON-RPC 2.0 and the
@@ -12,7 +39,6 @@ final class MCPServer {
     private let name: String
     private let version: String
     private let registry: ToolRegistry
-    private let out = FileHandle.standardOutput
 
     /// Default protocol version advertised if the client doesn't pin one.
     private let defaultProtocolVersion = "2025-06-18"
@@ -25,6 +51,10 @@ final class MCPServer {
 
     /// Blocking run loop. Reads one JSON-RPC message per line until stdin closes.
     func run() {
+        // A broken stdio pipe should surface as an EPIPE return from write(2), not a
+        // process-killing SIGPIPE. Combined with writeAll(), the driver exits cleanly when
+        // the client disconnects instead of leaving a crash report.
+        signal(SIGPIPE, SIG_IGN)
         log("ready on stdio — \(registry.all.count) tools registered")
         while let line = readLine(strippingNewline: true) {
             let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -130,6 +160,9 @@ final class MCPServer {
             return
         }
         data.append(0x0A)  // newline-delimited framing
-        out.write(data)
+        if !writeAll(1, data) {
+            // Client closed the stdio pipe — exit cleanly rather than abort on a broken pipe.
+            exit(0)
+        }
     }
 }
