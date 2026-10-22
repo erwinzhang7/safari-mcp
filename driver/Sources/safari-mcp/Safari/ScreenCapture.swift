@@ -46,16 +46,22 @@ enum ScreenCapture {
         p.arguments = ["-x", "-o", "-l", String(windowID), tmp.path]
         let errPipe = Pipe()
         p.standardError = errPipe
+        // Close both ends explicitly. Left to deinit they were only released with the
+        // (never-drained) autorelease pool, so every screenshot leaked a pipe descriptor.
+        defer {
+            try? errPipe.fileHandleForReading.close()
+            try? errPipe.fileHandleForWriting.close()
+        }
         do {
             try p.run()
         } catch {
             throw Failure(description: "Could not launch screencapture: \(error)")
         }
+        try? errPipe.fileHandleForWriting.close()  // child has its copy; EOF arrives when it exits
+        let errData = errPipe.fileHandleForReading.readDataToEndOfFile()
         p.waitUntilExit()
         guard p.terminationStatus == 0 else {
-            let err =
-                String(data: errPipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8)
-                ?? ""
+            let err = String(data: errData, encoding: .utf8) ?? ""
             throw Failure(
                 description: "screencapture failed (status \(p.terminationStatus)): \(err)")
         }

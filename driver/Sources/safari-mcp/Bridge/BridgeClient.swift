@@ -3,15 +3,16 @@ import Network
 
 /// The CLIENT role of the bridge. A driver that couldn't bind the port connects here, to the
 /// broker driver that did. It announces itself with a driver-hello, then receives the telemetry
-/// the broker forwards and keeps only the events stamped with its own session.
+/// the broker forwards and hands them to its `sink`, which keeps the events stamped with a
+/// session this process hosts.
 ///
 /// On disconnect (e.g. the broker's process exited) it calls `onDisconnect`, which the
 /// coordinator uses to re-run the election — a surviving client then becomes the new broker.
 final class BridgeClient {
     private let port: UInt16
     private let sessionId: String
-    private let logBuffer: LogBuffer
-    private let queue = DispatchQueue(label: "smcp.bridge.client")
+    private let sink: (JSONValue) -> Void
+    private let queue = DispatchQueue(label: "smcp.bridge.client", autoreleaseFrequency: .workItem)
     private var connection: NWConnection?
     private var ready = false
     private var stopped = false
@@ -19,10 +20,10 @@ final class BridgeClient {
     /// Called once when the connection drops (not after an explicit stop()).
     var onDisconnect: (() -> Void)?
 
-    init(port: UInt16, sessionId: String, logBuffer: LogBuffer) {
+    init(port: UInt16, sessionId: String, sink: @escaping (JSONValue) -> Void) {
         self.port = port
         self.sessionId = sessionId
-        self.logBuffer = logBuffer
+        self.sink = sink
     }
 
     var isConnected: Bool {
@@ -114,10 +115,10 @@ final class BridgeClient {
             for v in arr { route(v) }
             return
         }
-        // Keep only telemetry for our own session; ignore allowlist/other broker chatter.
+        // Telemetry only; ignore allowlist/other broker chatter. The sink filters by session.
         guard let type = value["type"]?.stringValue, type == "console" || type == "network" else {
             return
         }
-        if value["session"]?.stringValue == sessionId { logBuffer.ingest(value) }
+        sink(value)
     }
 }

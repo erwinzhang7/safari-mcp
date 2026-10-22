@@ -8,18 +8,22 @@ import Foundation
 final class BridgeCoordinator {
     private let port: UInt16
     private let sessionId: String
-    private let logBuffer: LogBuffer
+    private let sink: (JSONValue) -> Void
     private let permissions: Permissions
-    private let queue = DispatchQueue(label: "smcp.bridge.coord")
+    private let queue = DispatchQueue(label: "smcp.bridge.coord", autoreleaseFrequency: .workItem)
     private let lock = NSLock()
     private var server: BridgeServer?
     private var client: BridgeClient?
-    private var _role = "starting"
+    private var started = false
+    private var _role = "not started (starts on the first tool call)"
 
-    init(port: UInt16, sessionId: String, logBuffer: LogBuffer, permissions: Permissions) {
+    /// `sessionId` names this process in the driver-hello; `sink` receives every console/network
+    /// event and keeps the ones for sessions this process hosts.
+    init(port: UInt16, sessionId: String, permissions: Permissions,
+         sink: @escaping (JSONValue) -> Void) {
         self.port = port
         self.sessionId = sessionId
-        self.logBuffer = logBuffer
+        self.sink = sink
         self.permissions = permissions
         // A local allowlist change (e.g. a native grant) is pushed to the extension only when we
         // are the broker. Client-session grants reach the extension via the broker's disk refresh.
@@ -28,20 +32,30 @@ final class BridgeCoordinator {
         }
     }
 
-    func start() { queue.async { [weak self] in self?.elect() } }
+    /// Idempotent. Called on the first tool call, never at launch, so an idle driver neither
+    /// binds the port nor holds a connection to the broker.
+    func start() {
+        lock.lock()
+        let first = !started
+        started = true
+        if first { _role = "starting" }
+        lock.unlock()
+        guard first else { return }
+        // Elect synchronously the first time so the tool call that triggered it sees a role.
+        queue.sync { self.elect() }
+    }
 
     private func elect() {
         lock.lock(); let s = server; let c = client; server = nil; client = nil; lock.unlock()
         s?.stop(); c?.stop()
 
-        let srv = BridgeServer(
-            port: port, logBuffer: logBuffer, permissions: permissions, sessionId: sessionId)
+        let srv = BridgeServer(port: port, permissions: permissions, sink: sink)
         do {
             try srv.start()
             lock.lock(); server = srv; _role = "broker"; lock.unlock()
             log("bridge: this session (\(sessionId)) is the BROKER on 127.0.0.1:\(port)")
         } catch {
-            let cli = BridgeClient(port: port, sessionId: sessionId, logBuffer: logBuffer)
+            let cli = BridgeClient(port: port, sessionId: sessionId, sink: sink)
             cli.onDisconnect = { [weak self] in
                 guard let self else { return }
                 log("bridge: lost the broker — re-electing")

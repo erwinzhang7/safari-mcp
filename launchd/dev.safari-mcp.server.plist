@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <!-- The shared safari-mcp server for auto mode (`safari-mcp --auto`). `make install-server`
+         fills in __BIN__ and __HOME__ and bootstraps it into your GUI session.
+
+         A LaunchAgent in the Aqua session, not a daemon: Apple Events to Safari and window
+         capture need the logged-in desktop session. launchd runs it once at load (a SuccessfulExit
+         job always gets a first run). It exits 0 when idle (SAFARI_MCP_IDLE_EXIT, default 1800 s)
+         or when its binary is replaced and then stays down until the next tool call, whose shim
+         kickstarts it. A crash (non-zero exit) is restarted by launchd. Listens on 127.0.0.1 only; the token file is created on first
+         start (0600) and the shims read the same file. -->
+    <key>Label</key><string>dev.safari-mcp.server</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>__BIN__</string>
+        <string>--server</string>
+    </array>
+    <key>LimitLoadToSessionType</key><string>Aqua</string>
+    <key>RunAtLoad</key><false/>
+    <key>KeepAlive</key>
+    <dict>
+        <key>SuccessfulExit</key><false/>
+    </dict>
+    <key>ThrottleInterval</key><integer>5</integer>
+    <key>ProcessType</key><string>Interactive</string>
+    <key>StandardOutPath</key><string>__HOME__/Library/Logs/safari-mcp-server.log</string>
+    <key>StandardErrorPath</key><string>__HOME__/Library/Logs/safari-mcp-server.log</string>
+</dict>
+</plist>

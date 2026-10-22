@@ -8,27 +8,36 @@ import Foundation
 final class Permissions {
     private let lock = NSLock()
     private var origins: Set<String> = []
+    private var loaded = false
     private let fileURL: URL
 
     /// Called (outside the lock) with the full sorted list after any change, so the bridge can
     /// broadcast it to the extension.
     var onChange: (([String]) -> Void)?
 
+    /// No disk access here: the file is read on first use, so an idle driver never touches it.
     init() {
-        let base = FileManager.default.homeDirectoryForCurrentUser
+        fileURL = FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent("Library/Application Support/safari-mcp", isDirectory: true)
-        try? FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
-        fileURL = base.appendingPathComponent("allowed-origins.json")
-        load()
+            .appendingPathComponent("allowed-origins.json")
+    }
+
+    /// Caller holds `lock`.
+    private func ensureLoaded() {
+        if loaded { return }
+        loaded = true
+        if let disk = readFile() { origins = disk }
     }
 
     func isAllowed(_ origin: String) -> Bool {
         lock.lock(); defer { lock.unlock() }
+        ensureLoaded()
         return origins.contains(origin)
     }
 
     func all() -> [String] {
         lock.lock(); defer { lock.unlock() }
+        ensureLoaded()
         return origins.sorted()
     }
 
@@ -37,6 +46,7 @@ final class Permissions {
 
     private func mutate(_ change: () -> Void) {
         lock.lock()
+        ensureLoaded()
         // Merge grants other driver instances persisted since our last write, so concurrent
         // sessions don't clobber each other's allowlist.
         if let disk = readFile() { origins.formUnion(disk) }
@@ -54,12 +64,10 @@ final class Permissions {
         return Set(arr)
     }
 
-    private func load() {
-        if let disk = readFile() { origins = disk }
-    }
-
     private func save() {
         guard let data = try? JSONEncoder().encode(origins.sorted()) else { return }
+        try? FileManager.default.createDirectory(
+            at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
         try? data.write(to: fileURL, options: .atomic)  // temp + rename — no torn reads
     }
 
@@ -68,6 +76,7 @@ final class Permissions {
     /// by other sessions and re-push the union to the extension.
     func refreshFromDisk() -> Bool {
         lock.lock(); defer { lock.unlock() }
+        ensureLoaded()
         guard let disk = readFile(), disk != origins else { return false }
         origins = disk
         return true

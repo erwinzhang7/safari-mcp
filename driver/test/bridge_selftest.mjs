@@ -5,6 +5,7 @@
 // tagged with each session's token, and asserts each session's MCP tools return ONLY its own
 // telemetry. Sessions are pinned via SAFARI_MCP_SESSION so the fake extension can tag correctly.
 import { spawn } from "node:child_process";
+import net from "node:net";
 
 const BIN = ".build/debug/safari-mcp";
 const PORT = 8799;
@@ -53,6 +54,12 @@ const callText = async (p, id, name, args = {}) => {
   return (await waitFor(p, id)).result.content[0].text;
 };
 
+// True if something accepts TCP connections on 127.0.0.1:port.
+const listening = (port) => new Promise((res) => {
+  const s = net.connect({ host: "127.0.0.1", port }, () => { s.destroy(); res(true); });
+  s.on("error", () => res(false));
+});
+
 const checks = [];
 const check = (n, c, d = "") => checks.push([n, !!c, d]);
 
@@ -60,11 +67,23 @@ let A, B, ws;
 try {
   A = startDriver("sessA");
   await init(A);
-  await sleep(900); // A binds the port → broker
+  await sleep(300);
+  // Lazy start: initialize alone must not bind the bridge port.
+  const A2 = startDriver("sessIdle");
+  await init(A2);
+  send(A2, { jsonrpc: "2.0", id: 91, method: "tools/list" });
+  await waitFor(A2, 91);
+  await sleep(300);
+  check("no bridge before the first tool call (port still free)", !(await listening(PORT)));
+  A2.stdin.end();
+
+  await callText(A, 10, "safari_bridge_status"); // first tool call: A binds the port → broker
+  await sleep(300);
 
   B = startDriver("sessB");
   await init(B);
-  await sleep(900); // B fails to bind → client, connects to broker, sends driver-hello
+  await callText(B, 10, "safari_bridge_status"); // B fails to bind → client, sends driver-hello
+  await sleep(600);
 
   ws = new WebSocket(`ws://127.0.0.1:${PORT}`);
   await new Promise((res, rej) => {

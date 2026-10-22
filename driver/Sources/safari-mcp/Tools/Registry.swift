@@ -7,7 +7,7 @@ enum Tools {
 
     static func makeRegistry(
         safari: SafariController, logBuffer: LogBuffer, bridge: BridgeCoordinator,
-        permissions: Permissions
+        permissions: Permissions, status: @escaping () -> [String: JSONValue] = { [:] }
     ) -> ToolRegistry {
         let r = ToolRegistry()
 
@@ -869,14 +869,17 @@ enum Tools {
                 inputSchema: ["type": "object", "properties": .object([:])]
             ) { _ in
                 let counts = logBuffer.counts()
-                let status: JSONValue = [
+                var fields: [String: JSONValue] = [
                     "role": .string(bridge.role),
                     "extensionConnected": .bool(bridge.isConnected),
                     "connections": .int(bridge.connectionCount),
                     "consoleBuffered": .int(counts.console),
                     "networkBuffered": .int(counts.network),
+                    "session": .string(safari.sessionId),
                 ]
-                return .text(jsonText(status))
+                if let tab = safari.sessionTabId { fields["boundTabId"] = .int(tab) }
+                fields.merge(status()) { a, _ in a }
+                return .text(jsonText(.object(fields)))
             })
 
         // safari_upload ------------------------------------------------------

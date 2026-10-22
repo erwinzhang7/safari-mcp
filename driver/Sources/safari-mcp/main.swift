@@ -1,37 +1,57 @@
 import Foundation
 
-// Entry point. Wire Safari control + the console/network bridge → tool registry → MCP
-// stdio server, then run the blocking stdio loop.
+// Entry point. Three modes:
+//
+//   safari-mcp            stdio MCP server, tools run in this process (the default)
+//   safari-mcp --auto     stdio shim that forwards tool calls to the shared server,
+//                         starting it on demand; falls back to in-process if it can't
+//   safari-mcp --server   the shared server itself (run by launchd, see README)
+//
+// SAFARI_MCP_MODE=stdio|auto|server selects the same thing; a flag wins over the variable.
 
-/// Bridge base port: SAFARI_MCP_BRIDGE_PORT or 8787. The extension connects to ws://127.0.0.1:<port>.
-func bridgePort() -> UInt16 {
-    if let raw = ProcessInfo.processInfo.environment["SAFARI_MCP_BRIDGE_PORT"], let p = UInt16(raw) {
-        return p
+enum Mode: String { case stdio, auto, server }
+
+func parseMode() -> Mode {
+    var mode = Mode(rawValue: ProcessInfo.processInfo.environment["SAFARI_MCP_MODE"] ?? "") ?? .stdio
+    for arg in CommandLine.arguments.dropFirst() {
+        switch arg {
+        case "--auto": mode = .auto
+        case "--server": mode = .server
+        case "--stdio": mode = .stdio
+        case "--version":
+            print("safari-mcp \(safariMCPVersion)")
+            exit(0)
+        case "-h", "--help":
+            print("usage: safari-mcp [--stdio | --auto | --server]   (or SAFARI_MCP_MODE=...)")
+            exit(0)
+        default:
+            log("ignoring unknown argument \(arg)")
+        }
     }
-    return 8787
+    return mode
 }
 
-/// Per-driver session id. Stamped into the pages this session drives so the broker can route
-/// each tab's telemetry back to the right session. Overridable via SAFARI_MCP_SESSION (tests).
-func makeSessionId() -> String {
-    if let s = ProcessInfo.processInfo.environment["SAFARI_MCP_SESSION"], !s.isEmpty { return s }
-    return "s-" + UUID().uuidString.prefix(8).lowercased()
+// A broken pipe or socket must surface as EPIPE from write(2), not a process-killing SIGPIPE.
+signal(SIGPIPE, SIG_IGN)
+
+switch parseMode() {
+case .server:
+    AutoServer(config: .fromEnvironment()).run()
+
+case .auto:
+    AutoShim(config: .fromEnvironment()).run()
+
+case .stdio:
+    Lifetime.exitWhenParentDies()
+    let sessionId = makeSessionId()
+    let runtime = Runtime(mode: "stdio", helloSession: sessionId)
+    let session = Session(id: sessionId, runtime: runtime)
+    runtime.add(session)
+    let dispatcher = MCPDispatcher(
+        name: "safari-mcp", version: safariMCPVersion,
+        toolList: { session.registry.all },
+        toolsCall: { session.call($0, runtime: runtime) })
+    StdioTransport().serve(dispatcher)
+    log("session \(sessionId) ready on stdio — \(session.registry.all.count) tools; bridge starts on first tool call")
+    RunLoop.main.run()  // AppleScript runs here (AppleScript.run hops to the main thread)
 }
-
-let sessionId = makeSessionId()
-let safari = SafariController(sessionId: sessionId)
-let logBuffer = LogBuffer()
-let permissions = Permissions()
-
-// The bridge coordinator elects this session as broker (binds the port) or client (connects to
-// whoever did), and re-elects on failover. Several Claude sessions can run at once; each gets
-// its own console/network capture, routed by the per-session token.
-let bridge = BridgeCoordinator(
-    port: bridgePort(), sessionId: sessionId, logBuffer: logBuffer, permissions: permissions)
-bridge.start()
-log("session \(sessionId) starting (bridge base port \(bridgePort()))")
-
-let registry = Tools.makeRegistry(
-    safari: safari, logBuffer: logBuffer, bridge: bridge, permissions: permissions)
-let server = MCPServer(name: "safari-mcp", version: "0.1.0", registry: registry)
-server.run()

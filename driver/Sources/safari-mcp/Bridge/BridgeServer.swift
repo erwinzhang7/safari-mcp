@@ -7,7 +7,8 @@ import Network
 ///   • The extension streams console/network telemetry here, each event stamped with the
 ///     `session` token of the tab's owning driver (the driver injects window.__smcpSession).
 ///   • The broker forwards every telemetry event to the connected driver-clients, and also
-///     ingests the events that belong to its OWN session into its LogBuffer.
+///     hands every event to its `sink`, which keeps the ones belonging to the sessions this
+///     process hosts (one for a stdio driver, many for the shared server).
 ///   • Each driver-client filters the forwarded stream to its own session. Net effect: every
 ///     session sees exactly its own tabs' telemetry.
 ///   • Allowlist (driver→extension) and grant/revoke (extension popup→driver) keep working;
@@ -17,21 +18,19 @@ import Network
 /// Loopback only. Native Network.framework, no third-party deps.
 final class BridgeServer {
     private let port: UInt16
-    private let logBuffer: LogBuffer
     private let permissions: Permissions
-    private let sessionId: String
-    private let queue = DispatchQueue(label: "smcp.bridge")
+    private let sink: (JSONValue) -> Void
+    private let queue = DispatchQueue(label: "smcp.bridge", autoreleaseFrequency: .workItem)
     private var listener: NWListener?
     private var connections: [ObjectIdentifier: NWConnection] = [:]
     private var driverKeys: Set<ObjectIdentifier> = []  // connections that sent a driver-hello
     private let connLock = NSLock()
     private var refreshTimerRunning = false
 
-    init(port: UInt16, logBuffer: LogBuffer, permissions: Permissions, sessionId: String) {
+    init(port: UInt16, permissions: Permissions, sink: @escaping (JSONValue) -> Void) {
         self.port = port
-        self.logBuffer = logBuffer
         self.permissions = permissions
-        self.sessionId = sessionId
+        self.sink = sink
     }
 
     private func allowlistMessage() -> JSONValue {
@@ -178,7 +177,7 @@ final class BridgeServer {
             if type == "grant" { permissions.grant(origin) } else { permissions.revoke(origin) }
         case "console", "network":
             forwardToDrivers(value, except: ObjectIdentifier(conn))
-            if value["session"]?.stringValue == sessionId { logBuffer.ingest(value) }
+            sink(value)
         default:
             break
         }

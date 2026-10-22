@@ -15,8 +15,25 @@ enum AppleScript {
     }
 
     /// Compile and run an AppleScript source string, returning its result as text.
-    /// Must run on the main thread (Apple Events + NSAppleScript expect it).
+    ///
+    /// NSAppleScript is main-thread-only, so a call from a session worker hops to the main
+    /// queue (the main thread sits in RunLoop.main.run() in every mode). That also serializes
+    /// Apple Events across the sessions a shared server hosts, while their sleeps and polling
+    /// stay on their own threads.
     static func run(_ source: String) throws -> String {
+        if Thread.isMainThread { return try runHere(source) }
+        var result: Result<String, Error> = .success("")
+        DispatchQueue.main.sync { result = Result { try runHere(source) } }
+        return try result.get()
+    }
+
+    /// The pool matters: the descriptor, the compiled script and the bridged result strings are
+    /// autoreleased, and nothing else drains the main thread's pool between calls.
+    private static func runHere(_ source: String) throws -> String {
+        try autoreleasepool { try execute(source) }
+    }
+
+    private static func execute(_ source: String) throws -> String {
         guard let script = NSAppleScript(source: source) else {
             throw Failure(message: "could not compile script", code: nil)
         }
