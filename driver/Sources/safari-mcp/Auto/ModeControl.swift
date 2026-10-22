@@ -157,11 +157,13 @@ enum ModeControl {
     // MARK: - LaunchAgent
 
     /// The agent's plist. SAFARI_MCP_* settings in the environment of `mode auto` are passed to
-    /// the server, so a non-default port or token file reaches it.
+    /// the server, so a non-default port or token file reaches it, and so a switch made from the
+    /// extension popup while the server owns the bridge acts on the same mode file and agent.
     static func plist(_ config: AutoConfig) -> [String: Any] {
         let env = ProcessInfo.processInfo.environment
         var serverEnv: [String: String] = [:]
-        for key in ["SAFARI_MCP_SERVER_PORT", "SAFARI_MCP_TOKEN_FILE", "SAFARI_MCP_BRIDGE_PORT", "SAFARI_MCP_IDLE_EXIT"] {
+        for key in ["SAFARI_MCP_SERVER_PORT", "SAFARI_MCP_TOKEN_FILE", "SAFARI_MCP_BRIDGE_PORT", "SAFARI_MCP_IDLE_EXIT",
+                    "SAFARI_MCP_MODE_FILE", "SAFARI_MCP_LAUNCHAGENTS_DIR", "SAFARI_MCP_LAUNCHD_LABEL", "SAFARI_MCP_SERVER_LOG"] {
             if let v = env[key], !v.isEmpty { serverEnv[key] = v }
         }
         var p: [String: Any] = [

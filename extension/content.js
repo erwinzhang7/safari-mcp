@@ -1,7 +1,8 @@
 // Isolated-world content script. Two jobs:
 //   1) inject inject.js into the page's MAIN world (so it can wrap console/fetch/XHR),
 //   2) relay the events that script postMessages back, up to the background SW via a
-//      long-lived Port (Safari's one-shot sendMessage async reply is unreliable).
+//      long-lived Port (Safari's one-shot sendMessage async reply is unreliable), connected
+//      only once there is something to send.
 (function () {
   var api = typeof browser !== "undefined" ? browser : chrome;
 
@@ -23,40 +24,64 @@
     s.remove();
   } catch (e) {}
 
-  // 2) relay to the background over a reconnecting Port, with a throttle (so a dead
-  //    background doesn't hot-loop reconnects) and a small buffer (so events aren't
-  //    dropped between disconnect and the next successful connect).
+  // 2) relay to the background over a Port, connected lazily: on the first event, and again
+  //    when the page becomes visible or is shown from the back/forward cache. Safari refuses
+  //    runtime.connect() ("Invalid call to runtime.connect(). Tab not found.") in tabs it has
+  //    not registered: a prerendering page, a tab that is closing. That error is reported by
+  //    Safari even when the call is wrapped in try/catch, so the guard is not to call it then:
+  //    never while prerendering or after pagehide, and after a failure (a throw, or a port that
+  //    disconnects at once) only after a backoff of 1 s doubling to 60 s. A small buffer keeps
+  //    events until a port exists.
   var port = null;
-  var connecting = false;
-  var lastAttempt = 0;
   var buffer = [];
-  // Disconnect-window buffer only. Kept small because events can now carry ~16KB bodies;
-  // it rarely fills while the background SW is alive.
+  // Disconnect-window buffer only. Kept small because events can carry ~16KB bodies.
   var MAX_BUFFER = 64;
+  var failures = 0;
+  var nextTry = 0;
+  var leaving = false;
+  var MIN_BACKOFF = 1000;
+  var MAX_BACKOFF = 60000;
+
+  function canConnect() {
+    if (leaving || document.prerendering) return false;
+    return Date.now() >= nextTry;
+  }
+
+  function failed() {
+    port = null;
+    failures++;
+    nextTry = Date.now() + Math.min(MIN_BACKOFF * Math.pow(2, failures - 1), MAX_BACKOFF);
+  }
 
   function connect() {
-    if (connecting || port) return;
-    var nowt = Date.now();
-    if (nowt - lastAttempt < 500) return; // throttle reconnect storms
-    connecting = true;
-    lastAttempt = nowt;
+    if (port || !canConnect()) return;
+    var p;
     try {
-      port = api.runtime.connect({ name: "smcp-telemetry" });
-      port.onDisconnect.addListener(function () {
-        void api.runtime.lastError; // read to clear "Unchecked runtime.lastError"
-        port = null;
-      });
-      flushBuffer();
+      p = api.runtime.connect({ name: "smcp-telemetry" });
     } catch (e) {
-      port = null;
+      failed();
+      return;
     }
-    connecting = false;
+    if (!p) { failed(); return; }
+    var openedAt = Date.now();
+    port = p;
+    p.onDisconnect.addListener(function () {
+      void api.runtime.lastError; // read to clear "Unchecked runtime.lastError"
+      if (port !== p) return;
+      port = null;
+      // Dropped straight away: the tab wasn't registered. Otherwise the background went to
+      // sleep, which is normal; the next event reconnects without waiting.
+      if (Date.now() - openedAt < 1000) failed(); else nextTry = 0;
+    });
+    failures = 0;
+    nextTry = 0;
+    flushBuffer();
   }
 
   function flushBuffer() {
     while (port && buffer.length) {
-      var p = buffer.shift();
-      try { port.postMessage(p); } catch (e) { buffer.unshift(p); port = null; break; }
+      var payload = buffer.shift();
+      try { port.postMessage(payload); } catch (e) { buffer.unshift(payload); port = null; break; }
     }
   }
 
@@ -69,7 +94,19 @@
     connect();
   }
 
-  connect();
+  // A page that becomes visible, finishes prerendering or is restored from the back/forward
+  // cache is registered by then: try now, skipping any backoff, if events are waiting.
+  function retrySoon() {
+    if (port || leaving || !buffer.length) return;
+    nextTry = 0;
+    connect();
+  }
+  document.addEventListener("visibilitychange", function () {
+    if (document.visibilityState === "visible") retrySoon();
+  });
+  document.addEventListener("prerenderingchange", retrySoon);
+  window.addEventListener("pageshow", function () { leaving = false; retrySoon(); });
+  window.addEventListener("pagehide", function () { leaving = true; });
 
   window.addEventListener("message", function (ev) {
     if (ev.source !== window) return;

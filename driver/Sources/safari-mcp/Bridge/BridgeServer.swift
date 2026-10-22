@@ -14,12 +14,19 @@ import Network
 ///   • Allowlist (driver→extension) and grant/revoke (extension popup→driver) keep working;
 ///     the allowlist is the disk-backed union across all sessions, re-pushed on a timer so
 ///     grants made by client sessions reach the extension.
+///   • getMode/setMode from the extension go to `control` (ModeBridge), whose reply is sent back
+///     on the same connection.
+///
+/// A web page can open a WebSocket to 127.0.0.1 too, so a handshake whose Origin is a web
+/// origin (http, https, file, null…) is refused. The extension's background and popup send
+/// their extension origin; the driver-clients send none.
 ///
 /// Loopback only. Native Network.framework, no third-party deps.
 final class BridgeServer {
     private let port: UInt16
     private let permissions: Permissions
     private let sink: (JSONValue) -> Void
+    private let control: ((JSONValue) -> JSONValue?)?
     private let queue = DispatchQueue(label: "smcp.bridge", autoreleaseFrequency: .workItem)
     private var listener: NWListener?
     private var connections: [ObjectIdentifier: NWConnection] = [:]
@@ -27,10 +34,23 @@ final class BridgeServer {
     private let connLock = NSLock()
     private var refreshTimerRunning = false
 
-    init(port: UInt16, permissions: Permissions, sink: @escaping (JSONValue) -> Void) {
+    init(port: UInt16, permissions: Permissions, sink: @escaping (JSONValue) -> Void,
+         control: ((JSONValue) -> JSONValue?)? = nil) {
         self.port = port
         self.permissions = permissions
         self.sink = sink
+        self.control = control
+    }
+
+    /// Origins a web page can send. Anything else (an extension scheme) or no Origin at all
+    /// (a native client) is let through.
+    static func isWebOrigin(_ origin: String) -> Bool {
+        let o = origin.trimmingCharacters(in: .whitespaces).lowercased()
+        if o.isEmpty { return false }
+        if o == "null" { return true }
+        guard let colon = o.firstIndex(of: ":") else { return true }
+        let scheme = o[o.startIndex..<colon]
+        return ["http", "https", "file", "ws", "wss", "data", "blob", "about", "javascript"].contains(String(scheme))
     }
 
     private func allowlistMessage() -> JSONValue {
@@ -60,6 +80,15 @@ final class BridgeServer {
         params.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: nwPort)  // loopback only
         let ws = NWProtocolWebSocket.Options()
         ws.autoReplyPing = true
+        ws.setClientRequestHandler(queue) { _, headers in
+            if let origin = headers.first(where: { $0.name.lowercased() == "origin" })?.value,
+                Self.isWebOrigin(origin)
+            {
+                log("bridge: refused a WebSocket from origin \(origin)")
+                return NWProtocolWebSocket.Response(status: .reject, subprotocol: nil)
+            }
+            return NWProtocolWebSocket.Response(status: .accept, subprotocol: nil)
+        }
         params.defaultProtocolStack.applicationProtocols.insert(ws, at: 0)
 
         let listener = try NWListener(using: params)
@@ -175,6 +204,10 @@ final class BridgeServer {
         case "grant", "revoke":
             guard let origin = value["origin"]?.stringValue, !origin.isEmpty else { return }
             if type == "grant" { permissions.grant(origin) } else { permissions.revoke(origin) }
+        case "getMode", "setMode":
+            connLock.lock(); let isDriver = driverKeys.contains(ObjectIdentifier(conn)); connLock.unlock()
+            guard !isDriver, let reply = control?(value) else { return }
+            send(reply, on: conn)
         case "console", "network":
             forwardToDrivers(value, except: ObjectIdentifier(conn))
             sink(value)

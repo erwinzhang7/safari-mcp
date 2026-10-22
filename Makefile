@@ -1,5 +1,5 @@
 # Safari MCP — convenience targets. Recipes use tabs (Make requirement).
-.PHONY: test driver-test bridge-test epipe-test lifetime-test auto-test toggle-test safari-test build-driver build-extension release install install-release install-auto install-server uninstall uninstall-server icons clean
+.PHONY: test driver-test bridge-test epipe-test lifetime-test auto-test toggle-test mode-test safari-test build-driver build-extension release install install-release install-auto install-server uninstall uninstall-server icons clean
 
 # Where the driver binary is permanently installed, decoupled from this checkout so the
 # dev directory stays disposable. Override with PREFIX=... or DESTBIN=...
@@ -11,7 +11,7 @@ SIGN_IDENTITY ?= Developer ID Application: Closiq Inc. (QFJW3NFT2M)
 # The tests start plain `safari-mcp`; keep them in-process whatever the machine's mode file says.
 TESTENV = SAFARI_MCP_MODE=local
 
-test: driver-test bridge-test epipe-test lifetime-test auto-test toggle-test
+test: driver-test bridge-test epipe-test lifetime-test auto-test toggle-test mode-test
 
 # Copy $(SRC) to $(DESTBIN) as a new file renamed over the old one: overwriting a running
 # Mach-O in place can get the processes still executing it killed for an invalid code
@@ -85,6 +85,11 @@ auto-test:
 # Loads a LaunchAgent under a test-only label (always booted out) to flip the toggle both ways.
 toggle-test:
 	cd driver && swift build && node test/toggle_selftest.mjs
+
+# The popup's auto/local switch over the bridge (getMode/setMode). Part of it loads a LaunchAgent
+# under a test-only label (always booted out).
+mode-test:
+	cd driver && swift build && node test/mode_selftest.mjs
 
 # Needs real Safari (Automation grant, "Allow JavaScript from Apple Events", Screen Recording).
 # Works only in windows it opens itself. Not part of `make test`.

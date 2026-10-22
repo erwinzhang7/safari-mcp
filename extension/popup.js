@@ -1,8 +1,9 @@
 // Status panel for the Safari MCP extension. No Anthropic API, no chat — the extension's
 // only job is to capture console/network on allowed sites and stream it to the native
-// driver over the local WebSocket bridge. This popup just reports that pipeline's health:
+// driver over the local WebSocket bridge. This popup reports that pipeline's health:
 //   1) is the native driver's bridge reachable,
-//   2) is capture active on the current tab, and how many events it has seen.
+//   2) is capture active on the current tab, and how many events it has seen,
+// and holds the driver's auto/local switch (relayed through the background to the driver).
 // Vanilla JS, no dependencies.
 (function () {
   var api = typeof browser !== "undefined" ? browser : chrome;
@@ -22,6 +23,10 @@
     permState: document.getElementById("permState"),
     permBtn: document.getElementById("permBtn"),
     allowList: document.getElementById("allowList"),
+    modeSeg: document.getElementById("modeSeg"),
+    modeAuto: document.getElementById("modeAuto"),
+    modeLocal: document.getElementById("modeLocal"),
+    modeInfo: document.getElementById("modeInfo"),
   };
 
   var curOrigin = "";
@@ -124,6 +129,155 @@
     }
   }
 
+  // ---- Driver mode (auto / local). The background relays getMode / setMode to whichever
+  // process owns the bridge; see ModeBridge.swift in the driver.
+
+  function ask(msg) {
+    return new Promise(function (res) {
+      try {
+        if (typeof browser !== "undefined") {
+          browser.runtime.sendMessage(msg).then(res, function () { res(null); });
+        } else {
+          chrome.runtime.sendMessage(msg, function (r) { void chrome.runtime.lastError; res(r || null); });
+        }
+      } catch (e) { res(null); }
+    });
+  }
+
+  function esc(t) {
+    return String(t).replace(/[&<>"]/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]; });
+  }
+
+  var CLI = "<code>safari-mcp mode auto</code> or <code>safari-mcp mode local</code>";
+  var modeState = { current: null, busy: false };
+
+  function setSeg(mode, enabled, locked) {
+    [["auto", els.modeAuto], ["local", els.modeLocal]].forEach(function (pair) {
+      var on = pair[0] === mode;
+      pair[1].className = on ? "on" : "";
+      pair[1].setAttribute("aria-checked", on ? "true" : "false");
+      pair[1].disabled = !enabled;
+    });
+    els.modeSeg.className = "seg" + (locked ? " locked" : "");
+  }
+
+  function hostText(h) {
+    if (!h) return "";
+    var who = h.role === "server" ? "the shared server"
+      : h.role === "stdio" ? "a local session"
+      : h.role || "a driver";
+    return who + (h.pid ? " (pid " + h.pid + ")" : "");
+  }
+
+  // r: the background's answer to getMode. note: optional extra line (after a switch).
+  function renderMode(r, note) {
+    var extra = note ? "<br>" + note : "";
+    if (!r || r.error) {
+      modeState.current = null;
+      setSeg(null, false, false);
+      els.modeInfo.innerHTML = "Can't reach the extension background" + (r && r.error ? " (" + esc(r.error) + ")" : "") + ". From Terminal: " + CLI + "." + extra;
+      return;
+    }
+    if (r.bridge === false) {
+      modeState.current = null;
+      setSeg(null, false, false);
+      els.modeInfo.innerHTML = "<span class=\"warn\">Driver not running</span>, so the switch is unavailable here. From Terminal: " + CLI + "." + extra;
+      return;
+    }
+    var m = r.reply;
+    if (!m || m.type !== "mode") {
+      modeState.current = null;
+      setSeg(null, false, false);
+      els.modeInfo.innerHTML = "The running driver is too old to switch from here. From Terminal: " + CLI + "." + extra;
+      return;
+    }
+    modeState.current = m.mode;
+    var what = m.mode === "auto" ? "<b>Auto</b>: every Claude session uses one shared server."
+      : m.mode === "local" ? "<b>Local</b>: every Claude session runs its own driver."
+      : "<b>" + esc(m.mode) + "</b>";
+    var server = "Shared server " + (m.serverRunning ? "running" : "not running") + ". Answered by " + hostText(m.host) + ", v" + esc(m.version || "?") + ".";
+    if (m.locked) {
+      setSeg(m.mode, false, true);
+      els.modeInfo.innerHTML = what + "<br><span class=\"warn\">Read-only:</span> <code>SAFARI_MCP_MODE=" + esc(m.envValue || m.mode)
+        + "</code> is set in the driver's environment and overrides this switch"
+        + (m.fileMode ? " (the mode file says " + esc(m.fileMode) + ")" : "")
+        + ". Remove it from the MCP server's env to use the switch.<br>" + server + extra;
+      return;
+    }
+    setSeg(m.mode, !modeState.busy, false);
+    els.modeInfo.innerHTML = what + " Applies to sessions started after a switch.<br>" + server + extra;
+  }
+
+  function refreshMode(note) {
+    return ask({ smcp: "getMode" }).then(function (r) { renderMode(r, note); return r; });
+  }
+
+  function remember(target) {
+    try { if (api.storage && api.storage.local) api.storage.local.set({ lastModeSwitch: { mode: target, at: Date.now() } }); } catch (e) {}
+  }
+
+  function recentSwitchNote() {
+    return new Promise(function (res) {
+      try {
+        if (!api.storage || !api.storage.local) return res("");
+        api.storage.local.get(["lastModeSwitch"], function (v) {
+          var s = v && v.lastModeSwitch;
+          if (!s || Date.now() - s.at > 10 * 60 * 1000) return res("");
+          var t = new Date(s.at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+          res("You switched to " + esc(s.mode) + " at " + t + ".");
+        });
+      } catch (e) { res(""); }
+    });
+  }
+
+  function switchTo(target) {
+    if (modeState.busy || !modeState.current || target === modeState.current) return;
+    modeState.busy = true;
+    setSeg(target, false, false);
+    els.modeInfo.innerHTML = "Switching to <b>" + target + "</b>…";
+    ask({ smcp: "setMode", mode: target }).then(function (r) {
+      var m = r && r.reply;
+      if (!m || m.type !== "modeSet" || !m.ok) {
+        modeState.busy = false;
+        var why = (m && m.error) || (r && r.error) || (r && r.bridge === false ? "driver not running" : "no answer from the driver");
+        return refreshMode("<span class=\"warn\">Switch failed:</span> " + esc(why));
+      }
+      remember(target);
+      // The driver switches after replying. Poll until it reports the new mode; switching to
+      // local stops the shared server, which may have been the one answering.
+      var tries = 0;
+      var wait = (m.delayMs || 500) + 700;
+      (function poll() {
+        setTimeout(function () {
+          ask({ smcp: "getMode" }).then(function (g) {
+            tries++;
+            var gm = g && g.reply;
+            if (gm && gm.type === "mode" && gm.mode === target) {
+              modeState.busy = false;
+              var after = target === "local"
+                ? "Switched. Sessions on the shared server fall back to in-process."
+                : "Switched. New sessions use the shared server.";
+              return renderMode(g, after);
+            }
+            if (g && g.bridge === false && target === "local") {
+              modeState.busy = false;
+              return renderMode(g, "Switched to local: the shared server stopped, and the next tool call starts an in-process driver.");
+            }
+            if (tries >= 10) {
+              modeState.busy = false;
+              return renderMode(g, "<span class=\"warn\">The driver has not reported " + target + " yet.</span> Check with <code>safari-mcp mode</code>.");
+            }
+            wait = 800;
+            poll();
+          });
+        }, wait);
+      })();
+    });
+  }
+
+  els.modeAuto.addEventListener("click", function () { switchTo("auto"); });
+  els.modeLocal.addEventListener("click", function () { switchTo("local"); });
+
   (async function init() {
     try { els.ver.textContent = "v" + (api.runtime.getManifest().version || ""); } catch (e) {}
 
@@ -148,6 +302,7 @@
     refreshPerms();
 
     probeBridge(); // async — updates the bridge row + hint when it resolves
+    recentSwitchNote().then(function (note) { refreshMode(note); });
 
     if (tab && /^https?:|^file:/.test(tab.url || "")) {
       var cap = await getCaptureState(tab.id);

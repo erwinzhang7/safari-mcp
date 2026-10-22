@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Safari MCP",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Captures console logs and network requests on sites you allow, and streams them to the native Safari-MCP driver.",
 
   "background": {

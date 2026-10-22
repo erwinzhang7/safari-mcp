@@ -64,6 +64,20 @@
       .allowItem .o { flex: 1; font-size: 11px; word-break: break-all; }
       .allowItem button { background: none; border: none; color: #ff8585; cursor: pointer; font-size: 11px; padding: 2px 4px; }
       .empty { color: var(--muted); font-size: 11px; }
+
+      .seg { display: flex; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+      .seg button {
+        flex: 1; border: none; background: var(--panel); color: var(--muted);
+        font: inherit; font-size: 12px; padding: 6px 0; cursor: pointer;
+      }
+      .seg button + button { border-left: 1px solid var(--line); }
+      .seg button.on { background: var(--accent); color: #fff; font-weight: 600; }
+      .seg button:disabled { cursor: default; }
+      .seg button:disabled:not(.on) { opacity: 0.55; }
+      .seg.locked button.on { background: var(--off); }
+      .modeInfo { color: var(--muted); font-size: 11px; margin-top: 7px; }
+      .modeInfo b { color: var(--ink); font-weight: 600; }
+      .modeInfo .warn { color: var(--warn); }
     </style>
   </head>
   <body>
@@ -96,6 +110,15 @@
         <div class="stat"><div class="n" id="networkN">0</div><div class="k">network</div></div>
       </div>
       <div class="hint" id="hint"></div>
+    </div>
+
+    <div class="section">
+      <div class="seclabel">Driver mode</div>
+      <div class="seg" id="modeSeg" role="radiogroup" aria-label="Driver mode">
+        <button id="modeAuto" role="radio" aria-checked="false" disabled>Auto</button>
+        <button id="modeLocal" role="radio" aria-checked="false" disabled>Local</button>
+      </div>
+      <div class="modeInfo" id="modeInfo">checking…</div>
     </div>
 
     <div class="section">

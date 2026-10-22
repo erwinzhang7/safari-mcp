@@ -13,8 +13,8 @@ Two complementary halves:
   `NSPasteboard`. Hand-rolled JSON-RPC and WebSocket — no SDK, no `ws`, no Node.
 - **Safari extension** (`extension/`) — a vanilla-JS MV3 extension whose only job is to capture
   the current site's **console + network** and stream it to the driver over a loopback
-  WebSocket. Its popup is a small status panel (bridge health, capture state, event counts, and
-  per-site permission management). No API key, no embedded chat.
+  WebSocket. Its popup is a small status panel (bridge health, capture state, event counts, the
+  auto/local switch, and per-site permission management). No API key, no embedded chat.
 
 ```
 MCP client ──stdio(MCP)──▶ safari-mcp (Swift) ──AppleScript/CGEvent──▶ Safari ──▶ pages
@@ -128,6 +128,14 @@ safari-mcp mode auto     # shared server: writes the mode file, installs + loads
 safari-mcp mode local    # in-process (the default): writes the mode file, stops and removes the agent
 ```
 
+The same switch is in the extension popup (**Driver mode: Auto | Local**). The popup asks
+whichever driver owns the bridge, which runs `safari-mcp mode auto|local` for it a moment after
+answering; switching to local from the popup stops the shared server that answered, which is
+why the switch runs after the reply. If `SAFARI_MCP_MODE` is set in that driver's environment the
+popup shows the mode read-only and says why. With no driver running it shows "Driver not
+running" and the commands above. Web pages cannot use the switch: the bridge refuses WebSocket
+handshakes from web origins, and the extension takes the request only from its own popup.
+
 The mode file is `~/Library/Application Support/safari-mcp/mode` (`auto` or `local`; missing
 means `local`). `SAFARI_MCP_MODE=local|auto` in a session's environment overrides it for that
 session, and a flag (`--local`, `--auto`) overrides both.
@@ -235,7 +243,7 @@ Notes:
 ## Tests
 
 ```sh
-make test          # protocol, bridge, EPIPE, lifetime, auto-mode and toggle self-tests (no Safari)
+make test          # protocol, bridge, EPIPE, lifetime, auto-mode, toggle and mode-switch self-tests (no Safari)
 make safari-test   # memory soak + auto-mode integration against real Safari (own windows only)
 ```
 
@@ -249,9 +257,25 @@ make safari-test   # memory soak + auto-mode integration against real Safari (ow
 - `toggle_selftest.mjs` — `safari-mcp mode auto|local` both ways under a test-only launchd label:
   mode file and LaunchAgent, plain starts following the file, `SAFARI_MCP_MODE` overriding it,
   and a connected shim falling back in-process when `mode local` unloads the server.
+- `mode_selftest.mjs` — the popup's switch over the bridge (`getMode` / `setMode`): status fields,
+  validation, reply-then-switch, one switch at a time, driver connections ignored, web-origin
+  handshakes refused, `SAFARI_MCP_MODE` reported read-only, and `setMode local` answered by the
+  shared server it then boots out (test-only launchd label).
 - `memory_soak.py` — footprint and descriptor count over a loop of real tool calls (`--auto` to
   go through the server); fails on growth.
 - `auto_integration.py` — tab binding across concurrent sessions, a server restart and a fallback.
+
+## FAQ
+
+**Safari's console shows errors from `inject.js` on sites I'm not debugging.** Those are the
+page's own errors. `inject.js` wraps the page's `console` and `fetch`/XHR to capture them and
+then calls the originals, so Safari attributes the forwarded call to `inject.js`. The message
+text and the stack below it belong to the page; nothing is wrong with the extension.
+
+**"Invalid call to runtime.connect(). Tab not found."** Older builds of the extension logged
+this in tabs Safari had not registered yet (prerendering pages, tabs being closed). The content
+script now connects only when it has something to send, never while prerendering or after
+`pagehide`, and backs off after a refusal. Rebuild and reload the extension if you still see it.
 
 ## Repo layout
 

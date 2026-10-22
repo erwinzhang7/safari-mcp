@@ -55,7 +55,8 @@ final class Runtime {
         self.mode = mode
         bridge = BridgeCoordinator(
             port: bridgePort(), sessionId: helloSession, permissions: permissions,
-            sink: { [weak self] event in self?.route(event) })
+            sink: { [weak self] event in self?.route(event) },
+            control: { ModeBridge.handle($0, hostRole: mode) })
     }
 
     func startBridge() { bridge.start() }

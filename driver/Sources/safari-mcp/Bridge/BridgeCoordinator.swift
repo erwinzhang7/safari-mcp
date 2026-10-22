@@ -9,6 +9,7 @@ final class BridgeCoordinator {
     private let port: UInt16
     private let sessionId: String
     private let sink: (JSONValue) -> Void
+    private let control: ((JSONValue) -> JSONValue?)?
     private let permissions: Permissions
     private let queue = DispatchQueue(label: "smcp.bridge.coord", autoreleaseFrequency: .workItem)
     private let lock = NSLock()
@@ -18,12 +19,14 @@ final class BridgeCoordinator {
     private var _role = "not started (starts on the first tool call)"
 
     /// `sessionId` names this process in the driver-hello; `sink` receives every console/network
-    /// event and keeps the ones for sessions this process hosts.
+    /// event and keeps the ones for sessions this process hosts; `control` answers the
+    /// extension's getMode/setMode while this process is the broker.
     init(port: UInt16, sessionId: String, permissions: Permissions,
-         sink: @escaping (JSONValue) -> Void) {
+         sink: @escaping (JSONValue) -> Void, control: ((JSONValue) -> JSONValue?)? = nil) {
         self.port = port
         self.sessionId = sessionId
         self.sink = sink
+        self.control = control
         self.permissions = permissions
         // A local allowlist change (e.g. a native grant) is pushed to the extension only when we
         // are the broker. Client-session grants reach the extension via the broker's disk refresh.
@@ -49,7 +52,7 @@ final class BridgeCoordinator {
         lock.lock(); let s = server; let c = client; server = nil; client = nil; lock.unlock()
         s?.stop(); c?.stop()
 
-        let srv = BridgeServer(port: port, permissions: permissions, sink: sink)
+        let srv = BridgeServer(port: port, permissions: permissions, sink: sink, control: control)
         do {
             try srv.start()
             lock.lock(); server = srv; _role = "broker"; lock.unlock()
