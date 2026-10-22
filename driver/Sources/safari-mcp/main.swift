@@ -1,28 +1,41 @@
 import Foundation
 
-// Entry point. Three modes:
+// Entry point. The MCP client registers plain `safari-mcp`; the mode comes from (first match):
 //
-//   safari-mcp            stdio MCP server, tools run in this process (the default)
-//   safari-mcp --auto     stdio shim that forwards tool calls to the shared server,
-//                         starting it on demand; falls back to in-process if it can't
-//   safari-mcp --server   the shared server itself (run by launchd, see README)
+//   a flag        --local (alias --stdio), --auto, --server
+//   SAFARI_MCP_MODE=local|auto|server   (stdio is accepted for local)
+//   the mode file ~/Library/Application Support/safari-mcp/mode, written by `safari-mcp mode`
+//   local
 //
-// SAFARI_MCP_MODE=stdio|auto|server selects the same thing; a flag wins over the variable.
+//   local    stdio MCP server, tools run in this process
+//   auto     stdio shim that forwards tool calls to the shared server, starting it on demand;
+//            falls back to in-process if it can't reach it
+//   server   the shared server itself (run by launchd, see README)
+//
+// `safari-mcp mode [auto|local]` prints or flips the mode file (see ModeControl).
 
 enum Mode: String { case stdio, auto, server }
 
 func parseMode() -> Mode {
-    var mode = Mode(rawValue: ProcessInfo.processInfo.environment["SAFARI_MCP_MODE"] ?? "") ?? .stdio
-    for arg in CommandLine.arguments.dropFirst() {
+    var args = Array(CommandLine.arguments.dropFirst())
+    if args.first == "mode" {
+        args.removeFirst()
+        ModeControl.command(args)
+    }
+    var mode = ModeControl.resolve().0
+    for arg in args {
         switch arg {
         case "--auto": mode = .auto
         case "--server": mode = .server
-        case "--stdio": mode = .stdio
+        case "--stdio", "--local": mode = .stdio
         case "--version":
             print("safari-mcp \(safariMCPVersion)")
             exit(0)
         case "-h", "--help":
-            print("usage: safari-mcp [--stdio | --auto | --server]   (or SAFARI_MCP_MODE=...)")
+            print("""
+                usage: safari-mcp [--local | --auto | --server]   run as an MCP server (stdio)
+                       safari-mcp mode [auto | local]             show or switch the default mode
+                """)
             exit(0)
         default:
             log("ignoring unknown argument \(arg)")

@@ -27,6 +27,7 @@ final class AutoServer {
     private var idleSince = Date()
     private var exeStamp: (ino: UInt64, mtime: Int)?
     private var maintenance: DispatchSourceTimer?
+    private var sigterm: DispatchSourceSignal?
 
     static let detachedTTL: TimeInterval = 600
 
@@ -76,6 +77,14 @@ final class AutoServer {
         timer.setEventHandler { [weak self] in self?.tick() }
         timer.resume()
         maintenance = timer
+
+        // `launchctl bootout` (safari-mcp mode local) and logout send SIGTERM: stop taking
+        // requests, let running calls finish, then tell every shim "bye" and exit.
+        signal(SIGTERM, SIG_IGN)
+        let term = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .global(qos: .userInitiated))
+        term.setEventHandler { [weak self] in self?.terminate() }
+        term.resume()
+        sigterm = term
 
         RunLoop.main.run()  // AppleScript runs on the main thread
         exit(0)
@@ -181,9 +190,28 @@ final class AutoServer {
         for sid in expired { runtime.remove(sid) }
 
         guard let exitReason else { return }
-        log("server: exiting (\(exitReason)); shims reconnect on their next call")
+        sayByeAndExit(live, reason: exitReason)
+    }
+
+    /// SIGTERM. Requests that arrive from now on get "bye" (the shim resends them elsewhere);
+    /// calls already running get up to 15 s to finish and answer, inside launchd's 20 s
+    /// ExitTimeOut.
+    private func terminate() {
+        lock.lock(); draining = true; lock.unlock()
+        let deadline = Date().addingTimeInterval(15)
+        while Date() < deadline {
+            lock.lock(); let busy = inFlight; lock.unlock()
+            if busy == 0 { break }
+            usleep(50_000)
+        }
+        lock.lock(); let live = conns.values.map { $0.sock }; lock.unlock()
+        sayByeAndExit(live, reason: "server stopped (SIGTERM)")
+    }
+
+    private func sayByeAndExit(_ live: [LineSocket], reason: String) {
+        log("server: exiting (\(reason)); shims reconnect on their next call")
         for s in live {
-            _ = s.send(["type": "bye", "reason": .string(exitReason)])
+            _ = s.send(["type": "bye", "reason": .string(reason)])
             s.shutdownBoth()
         }
         DispatchQueue.global().asyncAfter(deadline: .now() + 0.2) { exit(0) }

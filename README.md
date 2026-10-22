@@ -47,10 +47,25 @@ one thing native automation can't easily do: capture console/network from inside
 # Optional but recommended: a stable signing identity so macOS permission grants persist.
 export SMCP_SIGN_IDENTITY="Apple Development: you@example.com"
 make install          # builds + signs the driver, registers it as a global MCP server
+safari-mcp mode auto  # optional: one shared server for all sessions (flip back with mode local)
 make build-extension  # generates the Xcode project; then build/run it once (step 2 below)
 ```
 
 Then restart your MCP client and finish the Safari steps below. The two halves in detail:
+
+### Release builds
+
+`make release` builds a universal binary, signs it with the Developer ID identity
+(`Developer ID Application: Closiq Inc. (QFJW3NFT2M)`, hardened runtime, the Apple Events
+entitlement, a secure timestamp), notarizes it with `notarytool` using an App Store Connect API
+key, and checks the result with `codesign --verify --strict` and `spctl -a -t install`. Output:
+`dist/safari-mcp` and `dist/safari-mcp-v<version>-macos.zip`. `make install-release
+DESTBIN=~/bin/safari-mcp` installs that binary.
+
+A bare command-line binary can't have a notarization ticket stapled to it (stapling works on
+apps, disk images and installer packages), so Gatekeeper looks the notarization up online the
+first time a downloaded copy runs. The release zip carries the binary, LICENSE and a short
+README.
 
 ### 1. Driver
 
@@ -96,11 +111,39 @@ owns Safari, the extension bridge and the allowlist, and turns each session's `s
 a thin shim:
 
 ```
-Claude session ──stdio──▶ safari-mcp --auto ─┐
-Claude session ──stdio──▶ safari-mcp --auto ─┼─tcp 127.0.0.1:8790 + token─▶ safari-mcp --server ──▶ Safari
-Claude session ──stdio──▶ safari-mcp --auto ─┘     (LaunchAgent, Aqua session)        ▲
+Claude session ──stdio──▶ safari-mcp (shim) ─┐
+Claude session ──stdio──▶ safari-mcp (shim) ─┼─tcp 127.0.0.1:8790 + token─▶ safari-mcp --server ──▶ Safari
+Claude session ──stdio──▶ safari-mcp (shim) ─┘     (LaunchAgent, Aqua session)        ▲
                                                             ws://127.0.0.1:8787 ──────┘ extension
 ```
+
+### Turning it on and off
+
+Auto mode is a switch you can flip at any time. The MCP client always runs plain `safari-mcp`;
+the process reads the mode when it starts.
+
+```sh
+safari-mcp mode          # current mode, where it came from, LaunchAgent and server state
+safari-mcp mode auto     # shared server: writes the mode file, installs + loads the LaunchAgent
+safari-mcp mode local    # in-process (the default): writes the mode file, stops and removes the agent
+```
+
+The mode file is `~/Library/Application Support/safari-mcp/mode` (`auto` or `local`; missing
+means `local`). `SAFARI_MCP_MODE=local|auto` in a session's environment overrides it for that
+session, and a flag (`--local`, `--auto`) overrides both.
+
+A flip applies to sessions started afterwards. Sessions already running keep the mode they
+started in, with one exception:
+
+- After `mode auto`, sessions that started local stay local until they restart.
+- After `mode local`, the server is booted out of launchd. It stops taking new calls, lets
+  calls already running finish (up to 15 s), tells every shim `bye` and exits. Those shims find
+  no LaunchAgent to start and fall back to running tools in-process for the rest of their
+  session, keeping their bound tab. Nothing needs a restart.
+- After flipping back to `mode auto`, a shim that already fell back stays in-process; new
+  sessions use the new server.
+
+### How it behaves
 
 - The shim answers `initialize`, `ping` and `tools/list` itself. Nothing connects until the first
   tool call, which connects to the server and, if it isn't running, starts it with
@@ -109,10 +152,10 @@ Claude session ──stdio──▶ safari-mcp --auto ─┘     (LaunchAgent, A
   its calls run in order. Different sessions run concurrently; their AppleScript calls are
   serialized on the server's main thread. The shim mirrors its bound tab, so after a server
   restart or a fallback it still targets the same tab.
-- If the server can't be reached (not installed, refused, crashed and not back within 6 s), the
-  shim falls back to running tools in-process, exactly like the default mode, for the rest of
-  that session. A call that was in flight when the server died returns an error saying it may or
-  may not have taken effect; it is never silently retried. A server that is exiting answers
+- If the server can't be reached (mode switched to local, refused, crashed and not back within
+  6 s), the shim falls back to running tools in-process, exactly like local mode, for the rest
+  of that session. A call that was in flight when the server died returns an error saying it may
+  or may not have taken effect; it is never silently retried. A server that is exiting answers
   `bye` instead of running the request, and the shim resends it to the new one.
 - The server exits by itself after 30 minutes with no sessions (`SAFARI_MCP_IDLE_EXIT`, seconds,
   `0` = never) and as soon as it is idle after its binary is replaced, so a `make install`
@@ -121,32 +164,19 @@ Claude session ──stdio──▶ safari-mcp --auto ─┘     (LaunchAgent, A
   `~/Library/Application Support/safari-mcp/server.token`, which the server creates (0600) on
   first start.
 
-Install:
+The server is its own process to macOS privacy controls, so it needs its own one-time grants:
+approve the **Automation** prompt for Safari on the first tool call, and grant **Screen
+Recording** (screenshots) and **Accessibility** (`safari_computer` with `real: true`) to
+`safari-mcp` when prompted. Use a stable signing identity so these stick.
+`safari_bridge_status` reports `"mode": "server"` when a call went through the shared server,
+`"auto (in-process fallback)"` when a shim fell back and `"stdio"` in local mode. Server log:
+`~/Library/Logs/safari-mcp-server.log`.
 
-```sh
-make install-auto     # = make install MCP_ARGS=--auto + make install-server
-```
-
-or by hand:
-
-```sh
-make install                                      # driver binary at $(DESTBIN)
-make install-server                               # ~/Library/LaunchAgents/dev.safari-mcp.server.plist
-claude mcp remove safari --scope user
-claude mcp add safari --scope user -- /usr/local/bin/safari-mcp --auto
-```
-
-Then restart the MCP client sessions. The server is its own process to macOS privacy controls, so
-it needs its own one-time grants: approve the **Automation** prompt for Safari on the first tool
-call, and grant **Screen Recording** (screenshots) and **Accessibility** (`safari_computer`
-with `real: true`) to `safari-mcp` when prompted. Use a stable signing identity so these stick.
-`safari_bridge_status` reports `"mode": "server"` when a call went through the shared server and
-`"auto (in-process fallback)"` when it didn't. Server log: `~/Library/Logs/safari-mcp-server.log`.
-
-Modes: `safari-mcp` (default, in-process stdio), `safari-mcp --auto`, `safari-mcp --server`, or
-`SAFARI_MCP_MODE=stdio|auto|server`. Settings: `SAFARI_MCP_SERVER_PORT` (8790),
-`SAFARI_MCP_TOKEN_FILE`, `SAFARI_MCP_LAUNCHD_LABEL` (`dev.safari-mcp.server`; empty disables
-auto-start), `SAFARI_MCP_IDLE_EXIT`, `SAFARI_MCP_BRIDGE_PORT` (8787).
+Process modes: `safari-mcp` (mode from the mode file), `--local` (alias `--stdio`), `--auto`,
+`--server`. Settings: `SAFARI_MCP_MODE`, `SAFARI_MCP_MODE_FILE`, `SAFARI_MCP_SERVER_PORT`
+(8790), `SAFARI_MCP_TOKEN_FILE`, `SAFARI_MCP_LAUNCHD_LABEL` (`dev.safari-mcp.server`; empty
+disables auto-start), `SAFARI_MCP_IDLE_EXIT`, `SAFARI_MCP_BRIDGE_PORT` (8787). The
+`SAFARI_MCP_*` server settings set when you run `mode auto` are written into the LaunchAgent.
 
 ### Process lifetime (all modes)
 
@@ -205,7 +235,7 @@ Notes:
 ## Tests
 
 ```sh
-make test          # protocol, bridge, EPIPE, lifetime and auto-mode self-tests (no Safari)
+make test          # protocol, bridge, EPIPE, lifetime, auto-mode and toggle self-tests (no Safari)
 make safari-test   # memory soak + auto-mode integration against real Safari (own windows only)
 ```
 
@@ -216,6 +246,9 @@ make safari-test   # memory soak + auto-mode integration against real Safari (ow
 - `lifetime_selftest.py` — exit on stdin EOF and on parent death with stdin still open.
 - `auto_selftest.mjs` — auto mode end to end: lazy connect, shared server, per-session telemetry,
   token auth, concurrency, fallback, reconnect, binary-replaced handoff, idle exit.
+- `toggle_selftest.mjs` — `safari-mcp mode auto|local` both ways under a test-only launchd label:
+  mode file and LaunchAgent, plain starts following the file, `SAFARI_MCP_MODE` overriding it,
+  and a connected shim falling back in-process when `mode local` unloads the server.
 - `memory_soak.py` — footprint and descriptor count over a loop of real tool calls (`--auto` to
   go through the server); fails on growth.
 - `auto_integration.py` — tab binding across concurrent sessions, a server restart and a fallback.
@@ -225,8 +258,7 @@ make safari-test   # memory soak + auto-mode integration against real Safari (ow
 ```
 driver/        Swift package — the native MCP driver
 extension/     MV3 Safari extension source (the single source of truth)
-scripts/       build-driver.sh, build-extension.sh, patch-xcodeproj.py, make-icons.py
-launchd/       LaunchAgent template for the auto-mode server
+scripts/       build-driver.sh, release.sh, build-extension.sh, patch-xcodeproj.py, make-icons.py
 app/           generated Xcode project (gitignored build artifact)
 PLAN.md        architecture;  RESEARCH.md  verified platform findings
 ```

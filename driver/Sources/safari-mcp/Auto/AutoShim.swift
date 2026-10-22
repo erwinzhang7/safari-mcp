@@ -1,6 +1,6 @@
 import Foundation
 
-/// `safari-mcp --auto`: the stdio process a Claude session spawns becomes a thin shim.
+/// Auto mode (`safari-mcp mode auto`, or `--auto`): the stdio process a Claude session spawns becomes a thin shim.
 ///
 /// initialize / ping / tools/list are answered locally (no server needed, nothing started).
 /// The first tools/call connects to the shared server, kickstarting its LaunchAgent if it isn't
